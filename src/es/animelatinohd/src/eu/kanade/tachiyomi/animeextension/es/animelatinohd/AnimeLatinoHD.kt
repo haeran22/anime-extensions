@@ -24,7 +24,6 @@ import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -51,9 +50,9 @@ abstract class AnimeLatinoHD :
         private const val PREF_SERVER_KEY = "preferred_server"
         private const val PREF_SERVER_DEFAULT = "Delta"
         private val SERVER_LIST = arrayOf(
-            "Gamma", "Delta", "Epsilon", "LuluStream", "StreamWish",
-            "FileLions", "Filemoon", "StreamTape", "Doodstream", "Okru",
-            "SolidFiles", "Od.lk", "CldUp",
+            "Gamma", "Delta", "Epsilon", "FileLions", "StreamWish",
+            "LuluStream", "Filemoon", "StreamTape", "Doodstream", "Okru",
+            "Voe", "SolidFiles", "Od.lk", "CldUp",
         )
 
         private const val PREF_LANGUAGE_KEY = "preferred_language"
@@ -74,23 +73,21 @@ abstract class AnimeLatinoHD :
         val anime = SAnime.create()
 
         anime.title = document.selectFirst("main h1")?.text()?.trim().orEmpty()
-        anime.thumbnail_url = document.selectFirst("main img[src*=/t/p/]")?.attr("abs:src")
-            ?: document.selectFirst("meta[property=og:image]")?.attr("content")
+        anime.description = document.selectFirst("main div.max-w-4xl p")?.text()?.trim().orEmpty()
+        anime.genre = document.select("main a[href^=/genero/]").joinToString { it.text().trim() }
 
-        val genres = document.select("main a[href^=/genero/]").map { it.text().trim() }.filter { it.isNotEmpty() }
-        if (genres.isNotEmpty()) {
-            anime.genre = genres.joinToString()
-        }
+        val badgeTexts = document.select("main span").map { it.text().trim() }
+        val statusText = badgeTexts.firstOrNull {
+            it.equals("En emisión", true) ||
+                it.equals("Finalizado", true) ||
+                it.equals("Pausado", true) ||
+                it.equals("Próximamente", true)
+        }.orEmpty()
+        anime.status = parseStatus(statusText)
 
-        val description = document.selectFirst("main div.max-w-4xl p")?.text()?.trim()
-            ?: document.selectFirst("meta[name=description]")?.attr("content")
-        anime.description = description
-
-        val badgesText = document.select("main span").joinToString(" ") { it.text().lowercase() }
-        anime.status = when {
-            badgesText.contains("en emisión") || badgesText.contains("emision") -> SAnime.ONGOING
-            badgesText.contains("finalizado") -> SAnime.COMPLETED
-            else -> SAnime.UNKNOWN
+        val posterUrl = document.selectFirst("main img[alt]")?.attr("abs:src").orEmpty()
+        if (posterUrl.isNotEmpty()) {
+            anime.thumbnail_url = posterUrl
         }
 
         return anime
@@ -99,21 +96,22 @@ abstract class AnimeLatinoHD :
     override fun episodeListParse(response: Response): List<SEpisode> {
         val document = response.asJsoup()
         val episodeList = mutableListOf<SEpisode>()
-        val seenUrls = mutableSetOf<String>()
 
-        document.select("section#episodes a[href^=/ver/], main a[href^=/ver/]").forEach { element ->
-            val href = element.attr("href").trim()
-            if (href.isEmpty() || !seenUrls.add(href)) return@forEach
+        document.select("section#episodes a[href^=/ver/]").forEach { element ->
+            val href = element.attr("abs:href")
+            if (href.isBlank()) return@forEach
 
-            val epNum = href.substringAfterLast("/").toFloatOrNull() ?: return@forEach
             val episode = SEpisode.create()
             episode.setUrlWithoutDomain(href)
-            episode.episode_number = epNum
-            episode.name = if (epNum % 1f == 0f) {
-                "Episodio ${epNum.toInt()}"
-            } else {
-                "Episodio $epNum"
-            }
+
+            val epNumber = href.substringAfterLast("/").toFloatOrNull()
+                ?: element.selectFirst("span")?.text()?.filter { it.isDigit() || it == '.' }?.toFloatOrNull()
+                ?: 1f
+            episode.episode_number = epNumber
+
+            val cleanNum = if (epNumber % 1f == 0f) epNumber.toInt().toString() else epNumber.toString()
+            episode.name = "Episodio $cleanNum"
+
             episodeList.add(episode)
         }
 
@@ -122,6 +120,7 @@ abstract class AnimeLatinoHD :
 
     private fun extractPlayersJson(html: String): JsonArray? {
         val q = 34.toChar()
+        val bs = 92.toChar()
         val marker = "${q}players$q:["
         documentScripts(html).forEach { content ->
             val idx = content.indexOf(marker)
@@ -129,15 +128,15 @@ abstract class AnimeLatinoHD :
                 val arrayStart = idx + marker.length - 1
                 var depth = 0
                 var inString = false
-                var escape = false
+                var escaped = false
                 for (i in arrayStart until content.length) {
                     val c = content[i]
-                    if (escape) {
-                        escape = false
+                    if (escaped) {
+                        escaped = false
                         continue
                     }
-                    if (c == 92.toChar()) {
-                        escape = true
+                    if (c == bs && inString) {
+                        escaped = true
                         continue
                     }
                     if (c == q) {
@@ -145,8 +144,9 @@ abstract class AnimeLatinoHD :
                         continue
                     }
                     if (!inString) {
-                        if (c == '[') depth++
-                        else if (c == ']') {
+                        if (c == '[') {
+                            depth++
+                        } else if (c == ']') {
                             depth--
                             if (depth == 0) {
                                 val rawArray = content.substring(arrayStart, i + 1)
@@ -181,139 +181,152 @@ abstract class AnimeLatinoHD :
         return results
     }
 
-    private fun resolveBridgeUrl(bridgeUrl: String, episodeUrl: String): String? {
+    private fun resolveBridgeUrl(bridgeUrl: String, episodeUrl: String): String {
         val bridgeHeaders = headers.newBuilder()
             .set("Referer", episodeUrl)
             .build()
-        val resp = runCatching { client.newCall(GET(bridgeUrl, bridgeHeaders)).execute() }.getOrNull() ?: return null
+        val resp = runCatching {
+            client.newCall(GET(bridgeUrl, bridgeHeaders)).execute()
+        }.getOrNull() ?: return bridgeUrl
+
         val finalUrl = resp.request.url.toString()
-        val body = runCatching { resp.body.string() }.getOrNull().orEmpty()
+        val body = runCatching { resp.body.string() }.getOrDefault("")
         resp.close()
 
-        if (!finalUrl.contains("/v/") && !finalUrl.endsWith("/")) {
+        if (!finalUrl.contains("website.") && !finalUrl.contains("/v/")) {
             return finalUrl
         }
 
         val doc = org.jsoup.Jsoup.parse(body, finalUrl)
-        val iframeSrc = doc.selectFirst("iframe[src]")?.attr("abs:src")?.trim().orEmpty()
-        if (iframeSrc.startsWith("http") && !iframeSrc.contains("animelatinohd.com")) {
+        val iframeSrc = doc.selectFirst("iframe[src]")?.attr("abs:src").orEmpty()
+        if (iframeSrc.isNotBlank() && !iframeSrc.contains("website.")) {
             return iframeSrc
         }
 
         val q = 34.toChar()
         val sq = 39.toChar()
-        val urlRegex = Regex("https?://[^\\s$q$sq<>]+")
-        return urlRegex.findAll(body)
-            .map { it.value }
+        val urlMatch = Regex("""https?://[^\s"'<>]+""").findAll(body)
+            .map { it.value.trimEnd(q, sq, ';', ')') }
             .firstOrNull { candidate ->
-                !candidate.contains("animelatinohd.com") &&
-                    !candidate.contains("cloudflare") &&
+                !candidate.contains("animelatinohd") &&
                     !candidate.contains("googletagmanager") &&
-                    !candidate.contains("flagcdn.com") &&
-                    !candidate.contains("tmdb.org") &&
-                    !candidate.endsWith(".js") &&
-                    !candidate.endsWith(".css") &&
-                    !candidate.endsWith(".png") &&
-                    !candidate.endsWith(".jpg") &&
-                    !candidate.endsWith(".svg")
+                    !candidate.contains("cloudflare") &&
+                    !candidate.contains("w3.org") &&
+                    !candidate.contains("schema.org")
             }
+
+        return urlMatch ?: finalUrl
     }
 
-    private fun extractDirectHlsOrMp4(embedUrl: String, prefix: String): List<Video> {
-        val embedHost = runCatching { embedUrl.toHttpUrl().host }.getOrNull() ?: return emptyList()
-        val embedHeaders = headers.newBuilder()
-            .set("Referer", "https://$embedHost/")
-            .set("Origin", "https://$embedHost")
+    private fun extractDirectHls(embedUrl: String, refererUrl: String): List<Video> {
+        val reqHeaders = headers.newBuilder()
+            .set("Referer", refererUrl)
             .build()
-        val body = runCatching {
-            client.newCall(GET(embedUrl, embedHeaders)).execute().use { it.body.string() }
-        }.getOrNull().orEmpty()
-        if (body.isEmpty()) return emptyList()
+        val html = runCatching {
+            client.newCall(GET(embedUrl, reqHeaders)).execute().use { it.body.string() }
+        }.getOrDefault("")
+        if (html.isBlank()) return emptyList()
 
         val q = 34.toChar()
         val sq = 39.toChar()
-        val mediaRegex = Regex("https?://[^\\s$q$sq<>]+\\.(?:m3u8|mp4)(?:\\?[^\\s$q$sq<>]*)?")
-        return mediaRegex.findAll(body)
-            .map { it.value }
-            .distinct()
-            .map { mediaUrl ->
-                Video(videoUrl = mediaUrl, videoTitle = "$prefix Direct")
-            }
-            .toList()
+        val m3u8 = Regex("""https?://[^\s"'<>]+\.m3u8[^\s"'<>]*""").find(html)?.value?.trimEnd(q, sq)
+        if (!m3u8.isNullOrBlank()) {
+            return listOf(Video(videoUrl = m3u8, videoTitle = "HLS"))
+        }
+        val mp4 = Regex("""https?://[^\s"'<>]+\.mp4[^\s"'<>]*""").find(html)?.value?.trimEnd(q, sq)
+        if (!mp4.isNullOrBlank()) {
+            return listOf(Video(videoUrl = mp4, videoTitle = "MP4"))
+        }
+        return emptyList()
     }
 
     override fun videoListParse(response: Response): List<Video> {
         val episodeUrl = response.request.url.toString()
         val html = response.body.string()
-        val players = extractPlayersJson(html) ?: return emptyList()
+        val playersArray = extractPlayersJson(html) ?: return emptyList()
 
-        return players.parallelCatchingFlatMapBlocking { element: JsonElement ->
-            val item = element.jsonObject
-            val langCode = item["language"]?.jsonPrimitive?.content?.uppercase().orEmpty()
-            val language = when (langCode) {
-                "LAT" -> "[LAT]"
-                "ESP" -> "[ESP]"
-                else -> "[SUB]"
+        val items = mutableListOf<JsonElement>()
+        playersArray.forEach { elem ->
+            if (elem is JsonArray) {
+                items.addAll(elem)
+            } else {
+                items.add(elem)
             }
-            val serverName = item["server_name"]?.jsonPrimitive?.content.orEmpty()
-            val bridgeUrl = item["bridge_url"]?.jsonPrimitive?.content.orEmpty()
-            if (bridgeUrl.isEmpty()) return@parallelCatchingFlatMapBlocking emptyList()
+        }
 
-            val targetUrl = resolveBridgeUrl(bridgeUrl, episodeUrl) ?: return@parallelCatchingFlatMapBlocking emptyList()
-            val lower = targetUrl.lowercase()
+        return items.parallelCatchingFlatMapBlocking { elem ->
+            val obj = elem.jsonObject
+            val bridgeUrl = obj["bridge_url"]?.jsonPrimitive?.content.orEmpty()
+            if (bridgeUrl.isBlank()) return@parallelCatchingFlatMapBlocking emptyList()
 
-            when {
-                lower.contains("lplaygo") ||
-                    lower.contains("lulustream") ||
-                    lower.contains("luluvdo") ||
-                    lower.contains("streamwish") ||
-                    lower.contains("filelions") ||
-                    lower.contains("lion") -> {
-                    val extracted = runCatching {
-                        StreamWishExtractor(client, headers).videosFromUrl(targetUrl, prefix = "$language $serverName:")
-                    }.getOrDefault(emptyList())
-                    extracted.ifEmpty { extractDirectHlsOrMp4(targetUrl, "$language $serverName") }
-                }
+            val langCode = obj["language"]?.jsonPrimitive?.content ?: "SUB"
+            val language = "[$langCode]"
+            val serverName = obj["server_name"]?.jsonPrimitive?.content ?: "Server"
 
-                lower.contains("filemoon") -> {
-                    val host = targetUrl.toHttpUrl().host
+            val resolvedUrl = resolveBridgeUrl(bridgeUrl, episodeUrl)
+            val embedLower = resolvedUrl.lowercase()
+
+            val extracted = when {
+                embedLower.contains("filemoon") -> {
                     val vidHeaders = headers.newBuilder()
-                        .add("Origin", "https://$host")
-                        .add("Referer", "https://$host/")
+                        .add("Origin", "https://${resolvedUrl.toHttpUrl().host}")
+                        .add("Referer", "https://${resolvedUrl.toHttpUrl().host}/")
                         .build()
-                    FilemoonExtractor(client).videosFromUrl(targetUrl, prefix = "$language $serverName:", headers = vidHeaders)
+                    FilemoonExtractor(client).videosFromUrl(resolvedUrl, prefix = "$language Filemoon:", headers = vidHeaders)
                 }
 
-                lower.contains("streamtape") -> {
-                    StreamTapeExtractor(client).videoFromUrl(targetUrl, "$language $serverName")?.let(::listOf).orEmpty()
+                embedLower.contains("filelions") ||
+                    embedLower.contains("lion") ||
+                    embedLower.contains("streamwish") ||
+                    embedLower.contains("wish") ||
+                    embedLower.contains("lplaygo") ||
+                    embedLower.contains("lulustream") ||
+                    embedLower.contains("luluvdo") -> {
+                    val swVideos = runCatching {
+                        StreamWishExtractor(client, headers).videosFromUrl(resolvedUrl, prefix = "$language $serverName:")
+                    }.getOrDefault(emptyList())
+                    swVideos.ifEmpty {
+                        extractDirectHls(resolvedUrl, bridgeUrl).map {
+                            Video(videoUrl = it.videoUrl, videoTitle = "$language $serverName (${it.videoTitle})")
+                        }
+                    }
                 }
 
-                lower.contains("dood") -> {
-                    DoodExtractor(client).videoFromUrl(targetUrl, "$language $serverName")?.let(::listOf).orEmpty()
+                embedLower.contains("streamtape") -> {
+                    StreamTapeExtractor(client).videoFromUrl(resolvedUrl, "$language Streamtape")?.let(::listOf).orEmpty()
                 }
 
-                lower.contains("okru") || lower.contains("ok.ru") -> {
-                    OkruExtractor(client).videosFromUrl(targetUrl, "$language $serverName")
+                embedLower.contains("dood") -> {
+                    DoodExtractor(client).videoFromUrl(resolvedUrl, language)?.let(::listOf).orEmpty()
                 }
 
-                lower.contains("solidfiles") -> {
-                    SolidFilesExtractor(client).videosFromUrl(targetUrl, "$language $serverName")
+                embedLower.contains("okru") || embedLower.contains("ok.ru") -> {
+                    OkruExtractor(client).videosFromUrl(resolvedUrl, language)
                 }
 
-                lower.contains("od.lk") -> {
-                    listOf(Video(videoUrl = targetUrl, videoTitle = "$language Od.lk"))
+                embedLower.contains("solidfiles") -> {
+                    SolidFilesExtractor(client).videosFromUrl(resolvedUrl, language)
                 }
 
-                lower.contains("cldup.com") -> {
-                    listOf(Video(videoUrl = targetUrl, videoTitle = "$language CldUp"))
+                embedLower.contains("od.lk") -> {
+                    listOf(Video(videoUrl = resolvedUrl, videoTitle = "$language Od.lk"))
                 }
 
-                lower.contains(".m3u8") || lower.contains(".mp4") -> {
-                    listOf(Video(videoUrl = targetUrl, videoTitle = "$language $serverName"))
+                embedLower.contains("cldup.com") -> {
+                    listOf(Video(videoUrl = resolvedUrl, videoTitle = "$language CldUp"))
                 }
 
-                else -> extractDirectHlsOrMp4(targetUrl, "$language $serverName")
+                embedLower.contains(".m3u8") || embedLower.contains(".mp4") -> {
+                    listOf(Video(videoUrl = resolvedUrl, videoTitle = "$language $serverName"))
+                }
+
+                else -> {
+                    extractDirectHls(resolvedUrl, bridgeUrl).map {
+                        Video(videoUrl = it.videoUrl, videoTitle = "$language $serverName (${it.videoTitle})")
+                    }
+                }
             }
+            extracted
         }
     }
 
@@ -359,19 +372,21 @@ abstract class AnimeLatinoHD :
         val seenUrls = mutableSetOf<String>()
 
         document.select("main a[href^=/anime/]").forEach { element ->
-            val href = element.attr("href").trim()
-            if (href.isEmpty() || !seenUrls.add(href)) return@forEach
+            val href = element.attr("abs:href")
+            if (href.isBlank() || !seenUrls.add(href)) return@forEach
 
             val title = element.selectFirst("h3")?.text()?.trim()
-                ?: element.attr("title").trim()
-            if (title.isEmpty()) return@forEach
+                ?: element.selectFirst("img")?.attr("alt")?.trim()
+                ?: return@forEach
+
+            val poster = element.selectFirst("img")?.attr("abs:src").orEmpty()
 
             val anime = SAnime.create()
             anime.setUrlWithoutDomain(href)
             anime.title = title
-            anime.thumbnail_url = element.selectFirst("img")?.attr("abs:src")
-                ?.replace("/w154/", "/w300/")
-                ?.replace("/w200/", "/w300/")
+            if (poster.isNotEmpty()) {
+                anime.thumbnail_url = poster
+            }
             animeList.add(anime)
         }
 
@@ -423,7 +438,6 @@ abstract class AnimeLatinoHD :
                 Pair("Soft Hentai", "soft-hentai"),
                 Pair("Super Poderes", "super-poderes"),
                 Pair("Suspenso", "suspenso"),
-                Pair("Terror", "terror"),
                 Pair("Vampiros", "vampiros"),
             ),
         )
@@ -458,8 +472,9 @@ abstract class AnimeLatinoHD :
     }
 
     private fun parseStatus(statusString: String): Int = when {
-        statusString.contains("1") -> SAnime.ONGOING
-        statusString.contains("0") -> SAnime.COMPLETED
+        statusString.contains("emisión", true) -> SAnime.ONGOING
+        statusString.contains("Finalizado", true) -> SAnime.COMPLETED
+        statusString.contains("Pausado", true) -> SAnime.ON_HIATUS
         else -> SAnime.UNKNOWN
     }
 
