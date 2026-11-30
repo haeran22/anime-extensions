@@ -7,7 +7,7 @@ import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
 import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
-import aniyomi.lib.unpacker.Unpacker
+import dev.datlag.jsunpacker.JsUnpacker
 import eu.kanade.tachiyomi.animeextension.es.animelatinohd.extractors.SolidFilesExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
@@ -253,7 +253,7 @@ abstract class AnimeLatinoHD :
             val html = runCatching {
                 client.newCall(GET(embedUrl, embedHeaders)).execute().use { it.body.string() }
             }.getOrNull() ?: return emptyList()
-            val unpacked = runCatching { Unpacker.unpack(html) }.getOrDefault("")
+            val unpacked = runCatching { JsUnpacker.unpackAndCombine(html).orEmpty() }.getOrDefault("")
             Regex("""https?://[^\s"'<>]+\.m3u8[^\s"'<>]*""")
                 .find("$html\n$unpacked")
                 ?.value
