@@ -75,23 +75,31 @@ abstract class AnimeLatinoHD :
         val document = response.asJsoup()
         val newAnime = SAnime.create()
 
-        newAnime.title = document.selectFirst("main h1")?.text()?.trim().orEmpty()
-        newAnime.genre = document.select("main a[href^=/genero/]").joinToString { it.text().trim() }
-        newAnime.description = document.selectFirst("main div.max-w-4xl p")?.text()?.trim().orEmpty()
+        newAnime.title = document.selectFirst("main h1")?.text().orEmpty()
+        newAnime.genre = document.select("main a[href^='/genero/']").joinToString { it.text() }
+        newAnime.description = document.selectFirst("main div.max-w-4xl p")?.text().orEmpty()
 
         val statusText = document.select("main span").firstOrNull {
             val t = it.text().trim()
-            t.equals("En Emisión", ignoreCase = true) ||
-                t.equals("Finalizado", ignoreCase = true) ||
-                t.equals("Pausado", ignoreCase = true) ||
-                t.equals("Próximamente", ignoreCase = true)
-        }?.text()?.trim().orEmpty()
-        newAnime.status = parseStatus(statusText)
+            t.equals("Finalizado", ignoreCase = true) ||
+                t.equals("En Emisión", ignoreCase = true) ||
+                t.equals("En Emision", ignoreCase = true)
+        }?.text().orEmpty()
 
-        newAnime.thumbnail_url = document.selectFirst("meta[property=og:image]")?.attr("content")
-            ?: document.selectFirst("main img[src*=tmdb]")?.attr("src")
+        newAnime.status = when {
+            statusText.contains("Emisi", ignoreCase = true) -> SAnime.ONGOING
+            statusText.contains("Finalizado", ignoreCase = true) -> SAnime.COMPLETED
+            else -> SAnime.UNKNOWN
+        }
 
-        val canonical = document.selectFirst("link[rel=canonical]")?.attr("href")
+        val posterImg = document.selectFirst("main img[src*='image.tmdb.org/t/p/w300']")
+            ?: document.selectFirst("main img[src*='image.tmdb.org']")
+        newAnime.thumbnail_url = posterImg?.attr("src")
+            ?.replace("/w300/", "/w600_and_h900_bestv2/")
+            ?.replace("/w1280/", "/w600_and_h900_bestv2/")
+            .orEmpty()
+
+        val canonical = document.selectFirst("link[rel='canonical']")?.attr("href")
         if (!canonical.isNullOrBlank()) {
             newAnime.setUrlWithoutDomain(canonical)
         }
@@ -103,17 +111,16 @@ abstract class AnimeLatinoHD :
         val document = response.asJsoup()
         val episodeList = mutableListOf<SEpisode>()
 
-        document.select("section#episodes a[href^=/ver/]").forEach { element ->
+        document.select("section#episodes a[href^='/ver/']").forEach { element ->
             val href = element.attr("href")
-            if (href.isNotBlank()) {
-                val epNumStr = href.substringAfterLast("/")
-                val epNum = epNumStr.toFloatOrNull() ?: 0f
-                val episode = SEpisode.create()
-                episode.setUrlWithoutDomain(externalOrInternalImg(href.removePrefix("/")))
-                episode.episode_number = epNum
-                episode.name = "Episodio $epNumStr"
-                episodeList.add(episode)
-            }
+            val epNum = href.substringAfterLast('/').toFloatOrNull() ?: 0f
+            val epNumDisplay = if (epNum % 1f == 0f) epNum.toInt().toString() else epNum.toString()
+
+            val episode = SEpisode.create()
+            episode.setUrlWithoutDomain(externalOrInternalImg(href.removePrefix("/")))
+            episode.episode_number = epNum
+            episode.name = "Episodio $epNumDisplay"
+            episodeList.add(episode)
         }
 
         return episodeList
@@ -127,8 +134,8 @@ abstract class AnimeLatinoHD :
 
     private fun fetchUrls(text: String?): List<String> {
         if (text.isNullOrEmpty()) return listOf()
-        val linkRegex = "(https?://(www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_+.~#?&/=]*))".toRegex()
-        return linkRegex.findAll(text).map { it.value.trim().removeSurrounding("\"") }.toList()
+        val linkRegex = """(https?://(www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_+.~#?&/=]*))""".toRegex()
+        return linkRegex.findAll(text).map { it.value.trim().removeSurrounding(34.toChar().toString()) }.toList()
     }
 
     override fun videoListParse(response: Response): List<Video> {
@@ -136,7 +143,7 @@ abstract class AnimeLatinoHD :
         val videoList = mutableListOf<Video>()
         val apiHost = "api." + baseUrl.toHttpUrl().host.removePrefix("www.")
         document.select("script").forEach { script ->
-            if (script.data().contains("{\"props\":{\"pageProps\":")) {
+            if (script.data().contains("pageProps")) {
                 val jObject = json.decodeFromString<JsonObject>(script.data())
                 val props = jObject["props"]!!.jsonObject
                 val pageProps = props["pageProps"]!!.jsonObject
@@ -248,15 +255,13 @@ abstract class AnimeLatinoHD :
     override fun searchAnimeParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animeList = mutableListOf<SAnime>()
-        val hasNextPage = document.selectFirst("nav[aria-label=Paginación] a[rel=next]") != null
 
-        document.select("main a[href^=/anime/]").forEach { element ->
+        document.select("main a[href^='/anime/']").forEach { element ->
             val href = element.attr("href")
-            val title = element.selectFirst("h3")?.text()?.trim()
-                ?: element.selectFirst("img")?.attr("alt")?.trim()
-            val poster = element.selectFirst("img")?.attr("src")
+            val title = element.selectFirst("h3")?.text()?.trim().orEmpty()
+            val poster = element.selectFirst("img")?.attr("src").orEmpty()
 
-            if (!title.isNullOrBlank() && href.isNotBlank()) {
+            if (href.isNotBlank() && title.isNotBlank()) {
                 val anime = SAnime.create()
                 anime.setUrlWithoutDomain(externalOrInternalImg(href.removePrefix("/")))
                 anime.title = title
@@ -265,6 +270,7 @@ abstract class AnimeLatinoHD :
             }
         }
 
+        val hasNextPage = document.selectFirst("nav[aria-label='Paginación'] a[rel='next']") != null
         return AnimesPage(animeList, hasNextPage)
     }
 
@@ -336,8 +342,8 @@ abstract class AnimeLatinoHD :
                 Pair("Serie", "TV"),
                 Pair("Película", "Movie"),
                 Pair("Especial", "Special"),
-                Pair("Ova", "OVA"),
-                Pair("Ona", "ONA"),
+                Pair("OVA", "OVA"),
+                Pair("ONA", "ONA"),
             ),
         )
 
@@ -346,12 +352,6 @@ abstract class AnimeLatinoHD :
     }
 
     private fun externalOrInternalImg(url: String) = if (url.contains("https")) url else "$baseUrl/$url"
-
-    private fun parseStatus(statusString: String): Int = when {
-        statusString.contains("Emisión", ignoreCase = true) || statusString.contains("1") -> SAnime.ONGOING
-        statusString.contains("Finalizado", ignoreCase = true) || statusString.contains("0") -> SAnime.COMPLETED
-        else -> SAnime.UNKNOWN
-    }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         ListPreference(screen.context).apply {
