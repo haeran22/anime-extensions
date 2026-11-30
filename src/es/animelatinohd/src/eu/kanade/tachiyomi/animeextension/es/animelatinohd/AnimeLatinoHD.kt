@@ -244,24 +244,25 @@ abstract class AnimeLatinoHD :
     override fun searchAnimeParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animeList = mutableListOf<SAnime>()
-        val hasNextPage = document.select("#__next > main > div > div[class*=\"Animes_paginate\"] a:last-child svg").any()
-        document.select("script").forEach { script ->
-            if (script.data().contains("{\"props\":{\"pageProps\":")) {
-                val jObject = json.decodeFromString<JsonObject>(script.data())
-                val props = jObject["props"]!!.jsonObject
-                val pageProps = props["pageProps"]!!.jsonObject
-                val data = pageProps["data"]!!.jsonObject
-                val arrData = data["data"]!!.jsonArray
-                arrData.forEach { item ->
-                    val animeItem = item.jsonObject
-                    val anime = SAnime.create()
-                    anime.setUrlWithoutDomain(externalOrInternalImg("anime/${animeItem["slug"]!!.jsonPrimitive.content}"))
-                    anime.thumbnail_url = "https://image.tmdb.org/t/p/w200${animeItem["poster"]!!.jsonPrimitive.content}"
-                    anime.title = animeItem["name"]!!.jsonPrimitive.content
-                    animeList.add(anime)
+        val hasNextPage = document.select("nav[aria-label=Paginación] a[rel=next]").any()
+
+        document.select("main a[href^=/anime/]").forEach { element ->
+            val href = element.attr("href")
+            val title = element.selectFirst("h3")?.text()?.trim()
+                ?: element.selectFirst("img")?.attr("alt")?.trim()
+                ?: return@forEach
+            val poster = element.selectFirst("img")?.attr("src").orEmpty()
+
+            val anime = SAnime.create().apply {
+                setUrlWithoutDomain(href)
+                this.title = title
+                if (poster.isNotEmpty()) {
+                    thumbnail_url = poster
                 }
             }
+            animeList.add(anime)
         }
+
         return AnimesPage(animeList, hasNextPage)
     }
 
@@ -271,13 +272,10 @@ abstract class AnimeLatinoHD :
             arrayOf(
                 Pair("<Selecionar>", ""),
                 Pair("Acción", "accion"),
-                Pair("Aliens", "aliens"),
                 Pair("Artes Marciales", "artes-marciales"),
                 Pair("Aventura", "aventura"),
                 Pair("Ciencia Ficción", "ciencia-ficcion"),
                 Pair("Comedia", "comedia"),
-                Pair("Cyberpunk", "cyberpunk"),
-                Pair("Demonios", "demonios"),
                 Pair("Deportes", "deportes"),
                 Pair("Detectives", "detectives"),
                 Pair("Drama", "drama"),
@@ -289,17 +287,16 @@ abstract class AnimeLatinoHD :
                 Pair("Harem", "harem"),
                 Pair("Histórico", "historico"),
                 Pair("Horror", "horror"),
+                Pair("Isekai", "isekai"),
                 Pair("Josei", "josei"),
                 Pair("Juegos", "juegos"),
-                Pair("Kodomo", "kodomo"),
-                Pair("Magia", "magia"),
-                Pair("Maho Shoujo", "maho-shoujo"),
+                Pair("Mahou Shoujo", "mahou-shoujo"),
                 Pair("Mecha", "mecha"),
                 Pair("Militar", "militar"),
                 Pair("Misterio", "misterio"),
+                Pair("Mitológico", "mitologico"),
                 Pair("Musica", "musica"),
                 Pair("Parodia", "parodia"),
-                Pair("Policial", "policial"),
                 Pair("Psicológico", "psicologico"),
                 Pair("Recuentos De La Vida", "recuentos-de-la-vida"),
                 Pair("Romance", "romance"),
@@ -313,10 +310,7 @@ abstract class AnimeLatinoHD :
                 Pair("Soft Hentai", "soft-hentai"),
                 Pair("Super Poderes", "super-poderes"),
                 Pair("Suspenso", "suspenso"),
-                Pair("Terror", "terror"),
                 Pair("Vampiros", "vampiros"),
-                Pair("Yaoi", "yaoi"),
-                Pair("Yuri", "yuri"),
             ),
         )
 
@@ -327,6 +321,8 @@ abstract class AnimeLatinoHD :
                 Pair("Todos", ""),
                 Pair("Finalizado", "0"),
                 Pair("En emisión", "1"),
+                Pair("Pausado", "2"),
+                Pair("Próximamente", "3"),
             ),
         )
 
@@ -335,11 +331,11 @@ abstract class AnimeLatinoHD :
             "Tipo",
             arrayOf(
                 Pair("Todos", ""),
-                Pair("Animes", "tv"),
-                Pair("Películas", "movie"),
-                Pair("Especiales", "special"),
-                Pair("OVAS", "ova"),
-                Pair("ONAS", "ona"),
+                Pair("Serie", "TV"),
+                Pair("Película", "Movie"),
+                Pair("Especial", "Special"),
+                Pair("OVA", "OVA"),
+                Pair("ONA", "ONA"),
             ),
         )
 
