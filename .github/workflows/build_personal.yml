@@ -1,0 +1,35 @@
+name: Build Personal Extension
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'src/es/animelatinohd/**'
+
+jobs:
+  build:
+    name: Build AnimeLatinoHD
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          java-version: 21
+          distribution: temurin
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build AnimeLatinoHD APK
+        run: ./gradlew :src:es:animelatinohd:assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnimeLatinoHD-debug
+          path: src/es/animelatinohd/build/outputs/apk/debug/*.apk
