@@ -7,7 +7,6 @@ import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
 import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
-import dev.datlag.jsunpacker.JsUnpacker
 import eu.kanade.tachiyomi.animeextension.es.animelatinohd.extractors.SolidFilesExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
@@ -224,6 +223,32 @@ abstract class AnimeLatinoHD :
         }
     }.getOrDefault(bridgeUrl)
 
+    private fun unpackPackedJs(html: String): String {
+        val match = Regex("""eval\(function\(p,a,c,k,e,[dr]\)\{.*?\}\('(.*?)',\s*(\d+),\s*(\d+),\s*'(.*?)'\.split\('\|'\)""", RegexOption.DOT_MATCHES_ALL)
+            .find(html) ?: return ""
+        return runCatching {
+            val payload = match.groupValues[1]
+            val radix = match.groupValues[2].toInt()
+            var count = match.groupValues[3].toInt()
+            val keywords = match.groupValues[4].split("|")
+
+            fun encodeBase(num: Int, base: Int): String {
+                val chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                if (num < base) return chars[num].toString()
+                return encodeBase(num / base, base) + chars[num % base]
+            }
+
+            var decoded = payload
+            while (count-- > 0) {
+                if (count < keywords.size && keywords[count].isNotEmpty()) {
+                    val token = encodeBase(count, radix)
+                    decoded = decoded.replace(Regex("\\b$token\\b"), keywords[count])
+                }
+            }
+            decoded
+        }.getOrDefault("")
+    }
+
     private fun extractDirectVideo(pageUrl: String, label: String): List<Video> {
         if (pageUrl.substringBefore("?").endsWith(".mp4", ignoreCase = true)) {
             return listOf(Video(pageUrl, label, pageUrl, headers = headers))
@@ -247,18 +272,21 @@ abstract class AnimeLatinoHD :
             .add("Referer", "https://$host/")
             .add("Origin", "https://$host")
             .build()
+
         val m3u8Url = if (embedUrl.lowercase().contains(".m3u8")) {
             embedUrl
         } else {
             val html = runCatching {
                 client.newCall(GET(embedUrl, embedHeaders)).execute().use { it.body.string() }
             }.getOrNull() ?: return emptyList()
-            val unpacked = runCatching { JsUnpacker.unpackAndCombine(html).orEmpty() }.getOrDefault("")
+
+            val unpacked = unpackPackedJs(html)
             Regex("""https?://[^\s"'<>]+\.m3u8[^\s"'<>]*""")
                 .find("$html\n$unpacked")
                 ?.value
                 ?: return emptyList()
         }
+
         return listOf(Video(m3u8Url, label, m3u8Url, headers = embedHeaders))
     }
 
