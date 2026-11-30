@@ -5,7 +5,6 @@ import androidx.preference.PreferenceScreen
 import aniyomi.lib.doodextractor.DoodExtractor
 import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.okruextractor.OkruExtractor
-import aniyomi.lib.playlistutils.PlaylistUtils
 import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
 import aniyomi.lib.streamwishextractor.StreamWishExtractor
 import aniyomi.lib.unpacker.Unpacker
@@ -45,8 +44,6 @@ abstract class AnimeLatinoHD :
     private val json: Json by injectLazy()
 
     private val preferences by getPreferencesLazy()
-
-    private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
     companion object {
         const val PREF_QUALITY_KEY = "preferred_quality"
@@ -250,24 +247,19 @@ abstract class AnimeLatinoHD :
             .add("Referer", "https://$host/")
             .add("Origin", "https://$host")
             .build()
-        val html = runCatching {
-            client.newCall(GET(embedUrl, embedHeaders)).execute().use { it.body.string() }
-        }.getOrNull() ?: return emptyList()
-
-        val unpacked = runCatching { Unpacker.unpack(html) }.getOrDefault("")
-        val searchArea = "$html\n$unpacked"
-        val m3u8Url = Regex("""https?://[^\s"'<>]+\.m3u8[^\s"'<>]*""")
-            .find(searchArea)
-            ?.value
-            ?: return emptyList()
-
-        return runCatching {
-            playlistUtils.extractFromHls(
-                m3u8Url,
-                customHeaders = embedHeaders,
-                videoNameGen = { quality: String -> "$label ($quality)" },
-            )
-        }.getOrDefault(emptyList())
+        val m3u8Url = if (embedUrl.lowercase().contains(".m3u8")) {
+            embedUrl
+        } else {
+            val html = runCatching {
+                client.newCall(GET(embedUrl, embedHeaders)).execute().use { it.body.string() }
+            }.getOrNull() ?: return emptyList()
+            val unpacked = runCatching { Unpacker.unpack(html) }.getOrDefault("")
+            Regex("""https?://[^\s"'<>]+\.m3u8[^\s"'<>]*""")
+                .find("$html\n$unpacked")
+                ?.value
+                ?: return emptyList()
+        }
+        return listOf(Video(m3u8Url, label, m3u8Url, headers = embedHeaders))
     }
 
     override fun videoListParse(response: Response): List<Video> {
@@ -348,14 +340,7 @@ abstract class AnimeLatinoHD :
 
                 embedUrl.contains(".m3u8") -> {
                     hlsAttempted = true
-                    val hlsHeaders = headers.newBuilder()
-                        .add("Referer", bridgeUrl)
-                        .build()
-                    playlistUtils.extractFromHls(
-                        url,
-                        customHeaders = hlsHeaders,
-                        videoNameGen = { quality: String -> "$label ($quality)" },
-                    )
+                    extractFromHls(url, label)
                 }
 
                 embedUrl.contains(".mp4") -> {
