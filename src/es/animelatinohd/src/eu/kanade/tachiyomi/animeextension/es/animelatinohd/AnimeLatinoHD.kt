@@ -315,13 +315,14 @@ abstract class AnimeLatinoHD :
 
         return serverEntries.parallelCatchingFlatMapBlocking { (bridgeUrl, language, serverName) ->
             val url = resolveEmbedUrl(bridgeUrl, episodeUrl)
-            val embedUrl = url.lowercase()
+                val embedUrl = url.lowercase()
             val label = "$language $serverName"
 
             var hlsAttempted = false
 
             val extracted = when {
-                embedUrl.contains("filemoon") -> {
+                embedUrl.contains("filemoon") ||
+                    embedUrl.contains("byse") -> {
                     val host = url.toHttpUrlOrNull()?.host ?: return@parallelCatchingFlatMapBlocking emptyList()
                     val vidHeaders = headers.newBuilder()
                         .add("Origin", "https://$host")
@@ -337,6 +338,8 @@ abstract class AnimeLatinoHD :
                         url,
                         videoNameGen = { quality: String -> "$label ($quality)" },
                     )
+                }
+
                 }
 
                 embedUrl.contains("lplaygo") ||
