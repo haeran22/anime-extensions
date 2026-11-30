@@ -287,7 +287,95 @@ abstract class AnimeLatinoHD :
                 ?: return emptyList()
         }
 
-        return listOf(Video(m3u8Url, label, m3u8Url, headers = embedHeaders))
+        val streamHost = m3u8Url.toHttpUrlOrNull()?.host
+        val streamHeaders = if (!streamHost.isNullOrBlank() && streamHost != host) {
+            headers.newBuilder()
+                .add("Referer", "https://$host/")
+                .add("Origin", "https://$host")
+                .add("Accept", "*/*")
+                .build()
+        } else {
+            embedHeaders
+        }
+
+        return listOf(Video(m3u8Url, label, m3u8Url, headers = streamHeaders))
+    }
+
+    private fun extractFromByse(embedUrl: String, label: String): List<Video> {
+        val httpUrl = embedUrl.toHttpUrlOrNull() ?: return emptyList()
+        val host = httpUrl.host
+        val mediaId = httpUrl.pathSegments.lastOrNull()?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val baseEmbedHeaders = headers.newBuilder()
+            .add("Referer", embedUrl)
+            .add("Origin", "https://$host")
+            .build()
+
+        val playHeaders = headers.newBuilder()
+            .add("Referer", "https://$host/")
+            .add("Origin", "https://$host")
+            .add("Accept", "*/*")
+            .build()
+
+        // 1. Consultar endpoints JSON internos de Byse Frontend SPA
+        val apiHeaders = baseEmbedHeaders.newBuilder()
+            .add("Accept", "application/json, text/plain, */*")
+            .add("X-Requested-With", "XMLHttpRequest")
+            .build()
+
+        val apiEndpoints = listOf(
+            "https://$host/api/videos/$mediaId/embed/playback",
+            "https://$host/api/videos/$mediaId/embed/details",
+        )
+
+        for (apiUrl in apiEndpoints) {
+            val apiBody = runCatching {
+                client.newCall(GET(apiUrl, apiHeaders)).execute().use { res ->
+                    if (res.isSuccessful) res.body.string() else null
+                }
+            }.getOrNull() ?: continue
+
+            val cleanBody = apiBody.replace("\\/", "/")
+            val m3u8Matches = Regex("""https?://[^\s"'\\]+\.m3u8[^\s"'\\]*""")
+                .findAll(cleanBody)
+                .map { it.value }
+                .distinct()
+                .toList()
+
+            if (m3u8Matches.isNotEmpty()) {
+                return m3u8Matches.mapIndexed { idx, streamUrl ->
+                    val suffix = if (m3u8Matches.size > 1) " (${idx + 1})" else ""
+                    Video(streamUrl, "$label$suffix", streamUrl, headers = playHeaders)
+                }
+            }
+
+            val mp4Match = Regex("""https?://[^\s"'\\]+\.mp4[^\s"'\\]*""")
+                .find(cleanBody)
+                ?.value
+            if (!mp4Match.isNullOrBlank()) {
+                return listOf(Video(mp4Match, label, mp4Match, headers = playHeaders))
+            }
+        }
+
+        // 2. Fallback: revisar HTML inicial, iframe embebido o script packed
+        val html = runCatching {
+            client.newCall(GET(embedUrl, baseEmbedHeaders)).execute().use { it.body.string() }
+        }.getOrNull().orEmpty()
+
+        val unpacked = unpackPackedJs(html)
+        val directM3u8 = Regex("""https?://[^\s"'<>]+\.m3u8[^\s"'<>]*""")
+            .find("$html\n$unpacked")
+            ?.value
+        if (!directM3u8.isNullOrBlank()) {
+            return listOf(Video(directM3u8, label, directM3u8, headers = playHeaders))
+        }
+
+        val iframeSrc = Jsoup.parse(html, embedUrl).selectFirst("iframe[src]")?.attr("abs:src")
+        if (!iframeSrc.isNullOrBlank() && iframeSrc != embedUrl) {
+            val nested = FilemoonExtractor(client).videosFromUrl(iframeSrc, prefix = "$label:", headers = baseEmbedHeaders)
+            if (nested.isNotEmpty()) return nested
+        }
+
+        return FilemoonExtractor(client).videosFromUrl(embedUrl, prefix = "$label:", headers = baseEmbedHeaders)
     }
 
     override fun videoListParse(response: Response): List<Video> {
@@ -315,7 +403,7 @@ abstract class AnimeLatinoHD :
 
         return serverEntries.parallelCatchingFlatMapBlocking { (bridgeUrl, language, serverName) ->
             val url = resolveEmbedUrl(bridgeUrl, episodeUrl)
-                val embedUrl = url.lowercase()
+            val embedUrl = url.lowercase()
             val label = "$language $serverName"
 
             var hlsAttempted = false
@@ -323,12 +411,8 @@ abstract class AnimeLatinoHD :
             val extracted = when {
                 embedUrl.contains("filemoon") ||
                     embedUrl.contains("byse") -> {
-                    val host = url.toHttpUrlOrNull()?.host ?: return@parallelCatchingFlatMapBlocking emptyList()
-                    val vidHeaders = headers.newBuilder()
-                        .add("Origin", "https://$host")
-                        .add("Referer", "https://$host/")
-                        .build()
-                    FilemoonExtractor(client).videosFromUrl(url, prefix = "$label:", headers = vidHeaders)
+                    hlsAttempted = true
+                    extractFromByse(url, label)
                 }
 
                 embedUrl.contains("filelions") ||
@@ -338,8 +422,6 @@ abstract class AnimeLatinoHD :
                         url,
                         videoNameGen = { quality: String -> "$label ($quality)" },
                     )
-                }
-
                 }
 
                 embedUrl.contains("lplaygo") ||
