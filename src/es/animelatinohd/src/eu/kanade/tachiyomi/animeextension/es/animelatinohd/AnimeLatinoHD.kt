@@ -74,44 +74,53 @@ abstract class AnimeLatinoHD :
     override fun animeDetailsParse(response: Response): SAnime {
         val document = response.asJsoup()
         val newAnime = SAnime.create()
-        document.select("script").forEach { script ->
-            if (script.data().contains("{\"props\":{\"pageProps\":")) {
-                val jObject = json.decodeFromString<JsonObject>(script.data())
-                val props = jObject["props"]!!.jsonObject
-                val pageProps = props["pageProps"]!!.jsonObject
-                val data = pageProps["data"]!!.jsonObject
 
-                newAnime.title = data["name"]!!.jsonPrimitive.content
-                newAnime.genre = data["genres"]!!.jsonPrimitive.content.split(",").joinToString()
-                newAnime.description = data["overview"]!!.jsonPrimitive.content
-                newAnime.status = parseStatus(data["status"]!!.jsonPrimitive.content)
-                newAnime.thumbnail_url = "https://image.tmdb.org/t/p/w600_and_h900_bestv2${data["poster"]!!.jsonPrimitive.content}"
-                newAnime.setUrlWithoutDomain(externalOrInternalImg("anime/${data["slug"]!!.jsonPrimitive.content}"))
-            }
+        newAnime.title = document.selectFirst("main h1")?.text()?.trim().orEmpty()
+        newAnime.genre = document.select("main a[href^=/genero/]").joinToString { it.text().trim() }
+        newAnime.description = document.selectFirst("main div.max-w-4xl p")?.text()?.trim()
+            ?: document.selectFirst("meta[property=og:description]")?.attr("content").orEmpty()
+
+        val statusText = document.select("main span").firstOrNull {
+            val t = it.text().trim()
+            t.equals("Finalizado", true) || t.equals("En Emisión", true) || t.equals("En emisión", true) || t.equals("Pausado", true)
+        }?.text().orEmpty()
+        newAnime.status = when {
+            statusText.contains("emisi", ignoreCase = true) -> SAnime.ONGOING
+            statusText.contains("finalizado", ignoreCase = true) -> SAnime.COMPLETED
+            else -> SAnime.UNKNOWN
         }
+
+        val posterImg = document.selectFirst("main img[src*=/t/p/w300/]")?.attr("src")
+            ?: document.selectFirst("main img[src*=/t/p/]")?.attr("src")
+        newAnime.thumbnail_url = posterImg?.replace("/w300/", "/w600_and_h900_bestv2/")
+            ?: document.selectFirst("meta[property=og:image]")?.attr("content")
+
+        val canonical = document.selectFirst("link[rel=canonical]")?.attr("href")
+        if (!canonical.isNullOrBlank()) {
+            newAnime.setUrlWithoutDomain(canonical)
+        }
+
         return newAnime
     }
 
     override fun episodeListParse(response: Response): List<SEpisode> {
         val document = response.asJsoup()
         val episodeList = mutableListOf<SEpisode>()
-        document.select("script").forEach { script ->
-            if (script.data().contains("{\"props\":{\"pageProps\":")) {
-                val jObject = json.decodeFromString<JsonObject>(script.data())
-                val props = jObject["props"]!!.jsonObject
-                val pageProps = props["pageProps"]!!.jsonObject
-                val data = pageProps["data"]!!.jsonObject
-                val arrEpisode = data["episodes"]!!.jsonArray
-                arrEpisode.forEach { item ->
-                    val animeItem = item.jsonObject
-                    val episode = SEpisode.create()
-                    episode.setUrlWithoutDomain(externalOrInternalImg("ver/${data["slug"]!!.jsonPrimitive.content}/${animeItem["number"]!!.jsonPrimitive.content.toFloat()}"))
-                    episode.episode_number = animeItem["number"]!!.jsonPrimitive.content.toFloat()
-                    episode.name = "Episodio ${animeItem["number"]!!.jsonPrimitive.content.toFloat()}"
-                    episodeList.add(episode)
-                }
-            }
+
+        document.select("section#episodes a[href^=/ver/]").forEach { element ->
+            val href = element.attr("href").trim()
+            val numText = element.selectFirst("div.h-9.w-9")?.text()?.trim()
+                ?: href.substringAfterLast('/')
+            val epNum = numText.toFloatOrNull() ?: 0f
+
+            val episode = SEpisode.create()
+            episode.setUrlWithoutDomain(externalOrInternalImg(href.removePrefix("/")))
+            episode.episode_number = epNum
+            episode.name = element.selectFirst("span.font-bold")?.text()?.replace("\s+".toRegex(), " ")?.trim()
+                ?: "Episodio $numText"
+            episodeList.add(episode)
         }
+
         return episodeList
     }
 
@@ -214,7 +223,7 @@ abstract class AnimeLatinoHD :
                 { it.videoTitle.contains(lang) },
                 { it.videoTitle.contains(server, true) },
                 { it.videoTitle.contains(quality) },
-                { Regex("""(\d+)p""").find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
+                { Regex("""(\\d+)p""").find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
             ),
         ).reversed()
     }
@@ -247,20 +256,17 @@ abstract class AnimeLatinoHD :
         val hasNextPage = document.select("nav[aria-label=Paginación] a[rel=next]").any()
 
         document.select("main a[href^=/anime/]").forEach { element ->
-            val href = element.attr("href")
-            val title = element.selectFirst("h3")?.text()?.trim()
-                ?: element.selectFirst("img")?.attr("alt")?.trim()
-                ?: return@forEach
-            val poster = element.selectFirst("img")?.attr("src").orEmpty()
+            val title = element.selectFirst("h3")?.text()?.trim().orEmpty()
+            val href = element.attr("href").trim()
+            val img = element.selectFirst("img")?.attr("src").orEmpty()
 
-            val anime = SAnime.create().apply {
-                setUrlWithoutDomain(href)
-                this.title = title
-                if (poster.isNotEmpty()) {
-                    thumbnail_url = poster
-                }
+            if (title.isNotEmpty() && href.isNotEmpty()) {
+                val anime = SAnime.create()
+                anime.setUrlWithoutDomain(externalOrInternalImg(href.removePrefix("/")))
+                anime.thumbnail_url = img
+                anime.title = title
+                animeList.add(anime)
             }
-            animeList.add(anime)
         }
 
         return AnimesPage(animeList, hasNextPage)
@@ -320,7 +326,7 @@ abstract class AnimeLatinoHD :
             arrayOf(
                 Pair("Todos", ""),
                 Pair("Finalizado", "0"),
-                Pair("En emisión", "1"),
+                Pair("En Emisión", "1"),
                 Pair("Pausado", "2"),
                 Pair("Próximamente", "3"),
             ),
@@ -334,8 +340,8 @@ abstract class AnimeLatinoHD :
                 Pair("Serie", "TV"),
                 Pair("Película", "Movie"),
                 Pair("Especial", "Special"),
-                Pair("OVA", "OVA"),
-                Pair("ONA", "ONA"),
+                Pair("Ova", "OVA"),
+                Pair("Ona", "ONA"),
             ),
         )
 
