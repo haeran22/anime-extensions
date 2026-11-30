@@ -63,48 +63,13 @@ abstract class AnimeLatinoHD :
         private val LANGUAGE_LIST = arrayOf("[LAT]", "[SUB]")
     }
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/animes/populares")
+    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/directorio?page=$page")
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        val document = response.asJsoup()
-        val animeList = mutableListOf<SAnime>()
-        val url = response.request.url.toString().lowercase()
-        val hasNextPage = document.select("#__next > main > div > div[class*=\"Animes_paginate\"] a:last-child svg").any()
-        document.select("script").forEach { script ->
-            if (script.data().contains("{\"props\":{\"pageProps\":")) {
-                val jObject = json.decodeFromString<JsonObject>(script.data())
-                val props = jObject["props"]!!.jsonObject
-                val pageProps = props["pageProps"]!!.jsonObject
-                val data = pageProps["data"]!!.jsonObject
-                if (url.contains("status=1")) {
-                    val latestData = data["data"]!!.jsonArray
-                    latestData.forEach { item ->
-                        val animeItem = item.jsonObject
-                        val anime = SAnime.create()
-                        anime.setUrlWithoutDomain(externalOrInternalImg("anime/${animeItem["slug"]!!.jsonPrimitive.content}"))
-                        anime.thumbnail_url = "https://image.tmdb.org/t/p/w200${animeItem["poster"]!!.jsonPrimitive.content}"
-                        anime.title = animeItem["name"]!!.jsonPrimitive.content
-                        animeList.add(anime)
-                    }
-                } else {
-                    val popularToday = data["popular_today"]!!.jsonArray
-                    popularToday.forEach { item ->
-                        val animeItem = item.jsonObject
-                        val anime = SAnime.create()
-                        anime.setUrlWithoutDomain(externalOrInternalImg("anime/${animeItem["slug"]!!.jsonPrimitive.content}"))
-                        anime.thumbnail_url = "https://image.tmdb.org/t/p/w200${animeItem["poster"]!!.jsonPrimitive.content}"
-                        anime.title = animeItem["name"]!!.jsonPrimitive.content
-                        animeList.add(anime)
-                    }
-                }
-            }
-        }
-        return AnimesPage(animeList, hasNextPage)
-    }
+    override fun popularAnimeParse(response: Response): AnimesPage = searchAnimeParse(response)
 
-    override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/animes?page=$page&status=1")
+    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/directorio?page=$page&status=1")
 
-    override fun latestUpdatesParse(response: Response) = popularAnimeParse(response)
+    override fun latestUpdatesParse(response: Response): AnimesPage = searchAnimeParse(response)
 
     override fun animeDetailsParse(response: Response): SAnime {
         val document = response.asJsoup()
@@ -165,6 +130,7 @@ abstract class AnimeLatinoHD :
     override fun videoListParse(response: Response): List<Video> {
         val document = response.asJsoup()
         val videoList = mutableListOf<Video>()
+        val apiHost = "api." + baseUrl.toHttpUrl().host.removePrefix("www.")
         document.select("script").forEach { script ->
             if (script.data().contains("{\"props\":{\"pageProps\":")) {
                 val jObject = json.decodeFromString<JsonObject>(script.data())
@@ -179,10 +145,10 @@ abstract class AnimeLatinoHD :
                         val item = server.jsonObject
                         val request = client.newCall(
                             GET(
-                                url = "https://api.animelatinohd.com/stream/${item["id"]!!.jsonPrimitive.content}",
+                                url = "https://$apiHost/stream/${item["id"]!!.jsonPrimitive.content}",
                                 headers = headers.newBuilder()
                                     .add("Referer", "$baseUrl/")
-                                    .add("authority", "api.animelatinohd.com")
+                                    .add("authority", apiHost)
                                     .add("upgrade-insecure-requests", "1")
                                     .build(),
                             ),
@@ -260,9 +226,9 @@ abstract class AnimeLatinoHD :
         val typeFilter = filterList.find { it is TypeFilter } as TypeFilter
 
         val filterUrl = if (query.isBlank()) {
-            "$baseUrl/animes?page=$page&genre=${genreFilter.toUriPart()}&status=${stateFilter.toUriPart()}&type=${typeFilter.toUriPart()}"
+            "$baseUrl/directorio?page=$page&genre=${genreFilter.toUriPart()}&status=${stateFilter.toUriPart()}&type=${typeFilter.toUriPart()}"
         } else {
-            "$baseUrl/animes?page=$page&search=$query"
+            "$baseUrl/directorio?page=$page&search=$query"
         }
 
         return GET(filterUrl)
