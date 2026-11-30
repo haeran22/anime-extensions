@@ -77,23 +77,19 @@ abstract class AnimeLatinoHD :
 
         newAnime.title = document.selectFirst("main h1")?.text()?.trim().orEmpty()
         newAnime.genre = document.select("main a[href^=/genero/]").joinToString { it.text().trim() }
-        newAnime.description = document.selectFirst("main div.max-w-4xl p")?.text()?.trim()
-            ?: document.selectFirst("meta[property=og:description]")?.attr("content").orEmpty()
+        newAnime.description = document.selectFirst("main div.max-w-4xl p")?.text()?.trim().orEmpty()
 
         val statusText = document.select("main span").firstOrNull {
             val t = it.text().trim()
-            t.equals("Finalizado", true) || t.equals("En Emisión", true) || t.equals("En emisión", true) || t.equals("Pausado", true)
-        }?.text().orEmpty()
-        newAnime.status = when {
-            statusText.contains("emisi", ignoreCase = true) -> SAnime.ONGOING
-            statusText.contains("finalizado", ignoreCase = true) -> SAnime.COMPLETED
-            else -> SAnime.UNKNOWN
-        }
+            t.equals("En Emisión", ignoreCase = true) ||
+                t.equals("Finalizado", ignoreCase = true) ||
+                t.equals("Pausado", ignoreCase = true) ||
+                t.equals("Próximamente", ignoreCase = true)
+        }?.text()?.trim().orEmpty()
+        newAnime.status = parseStatus(statusText)
 
-        val posterImg = document.selectFirst("main img[src*=/t/p/w300/]")?.attr("src")
-            ?: document.selectFirst("main img[src*=/t/p/]")?.attr("src")
-        newAnime.thumbnail_url = posterImg?.replace("/w300/", "/w600_and_h900_bestv2/")
-            ?: document.selectFirst("meta[property=og:image]")?.attr("content")
+        newAnime.thumbnail_url = document.selectFirst("meta[property=og:image]")?.attr("content")
+            ?: document.selectFirst("main img[src*=tmdb]")?.attr("src")
 
         val canonical = document.selectFirst("link[rel=canonical]")?.attr("href")
         if (!canonical.isNullOrBlank()) {
@@ -108,17 +104,16 @@ abstract class AnimeLatinoHD :
         val episodeList = mutableListOf<SEpisode>()
 
         document.select("section#episodes a[href^=/ver/]").forEach { element ->
-            val href = element.attr("href").trim()
-            val numText = element.selectFirst("div.h-9.w-9")?.text()?.trim()
-                ?: href.substringAfterLast('/')
-            val epNum = numText.toFloatOrNull() ?: 0f
-
-            val episode = SEpisode.create()
-            episode.setUrlWithoutDomain(externalOrInternalImg(href.removePrefix("/")))
-            episode.episode_number = epNum
-            episode.name = element.selectFirst("span.font-bold")?.text()?.replace("\s+".toRegex(), " ")?.trim()
-                ?: "Episodio $numText"
-            episodeList.add(episode)
+            val href = element.attr("href")
+            if (href.isNotBlank()) {
+                val epNumStr = href.substringAfterLast("/")
+                val epNum = epNumStr.toFloatOrNull() ?: 0f
+                val episode = SEpisode.create()
+                episode.setUrlWithoutDomain(externalOrInternalImg(href.removePrefix("/")))
+                episode.episode_number = epNum
+                episode.name = "Episodio $epNumStr"
+                episodeList.add(episode)
+            }
         }
 
         return episodeList
@@ -132,7 +127,7 @@ abstract class AnimeLatinoHD :
 
     private fun fetchUrls(text: String?): List<String> {
         if (text.isNullOrEmpty()) return listOf()
-        val linkRegex = "(https?://(www\\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\\.[a-zA-Z0-9()]{1,6}\\b([-a-zA-Z0-9()@:%_+.~#?&/=]*))".toRegex()
+        val linkRegex = "(https?://(www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_+.~#?&/=]*))".toRegex()
         return linkRegex.findAll(text).map { it.value.trim().removeSurrounding("\"") }.toList()
     }
 
@@ -223,7 +218,7 @@ abstract class AnimeLatinoHD :
                 { it.videoTitle.contains(lang) },
                 { it.videoTitle.contains(server, true) },
                 { it.videoTitle.contains(quality) },
-                { Regex("""(\\d+)p""").find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
+                { Regex("""(\d+)p""").find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
             ),
         ).reversed()
     }
@@ -253,18 +248,19 @@ abstract class AnimeLatinoHD :
     override fun searchAnimeParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animeList = mutableListOf<SAnime>()
-        val hasNextPage = document.select("nav[aria-label=Paginación] a[rel=next]").any()
+        val hasNextPage = document.selectFirst("nav[aria-label=Paginación] a[rel=next]") != null
 
         document.select("main a[href^=/anime/]").forEach { element ->
-            val title = element.selectFirst("h3")?.text()?.trim().orEmpty()
-            val href = element.attr("href").trim()
-            val img = element.selectFirst("img")?.attr("src").orEmpty()
+            val href = element.attr("href")
+            val title = element.selectFirst("h3")?.text()?.trim()
+                ?: element.selectFirst("img")?.attr("alt")?.trim()
+            val poster = element.selectFirst("img")?.attr("src")
 
-            if (title.isNotEmpty() && href.isNotEmpty()) {
+            if (!title.isNullOrBlank() && href.isNotBlank()) {
                 val anime = SAnime.create()
                 anime.setUrlWithoutDomain(externalOrInternalImg(href.removePrefix("/")))
-                anime.thumbnail_url = img
                 anime.title = title
+                anime.thumbnail_url = poster
                 animeList.add(anime)
             }
         }
@@ -326,7 +322,7 @@ abstract class AnimeLatinoHD :
             arrayOf(
                 Pair("Todos", ""),
                 Pair("Finalizado", "0"),
-                Pair("En Emisión", "1"),
+                Pair("En emisión", "1"),
                 Pair("Pausado", "2"),
                 Pair("Próximamente", "3"),
             ),
@@ -352,8 +348,8 @@ abstract class AnimeLatinoHD :
     private fun externalOrInternalImg(url: String) = if (url.contains("https")) url else "$baseUrl/$url"
 
     private fun parseStatus(statusString: String): Int = when {
-        statusString.contains("1") -> SAnime.ONGOING
-        statusString.contains("0") -> SAnime.COMPLETED
+        statusString.contains("Emisión", ignoreCase = true) || statusString.contains("1") -> SAnime.ONGOING
+        statusString.contains("Finalizado", ignoreCase = true) || statusString.contains("0") -> SAnime.COMPLETED
         else -> SAnime.UNKNOWN
     }
 
