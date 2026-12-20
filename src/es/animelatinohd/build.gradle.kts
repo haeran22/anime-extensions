@@ -8,7 +8,7 @@ yuzono {
     name = "AnimeLatinoHD"
     versionCode = 999
     contentWarning = ContentWarning.SAFE
-    libVersion = "14"
+    libVersion = "16"
 
     source {
         lang = "es"
