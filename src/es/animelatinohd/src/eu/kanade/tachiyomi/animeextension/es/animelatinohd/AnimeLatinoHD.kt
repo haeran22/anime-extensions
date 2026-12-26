@@ -227,8 +227,6 @@ abstract class AnimeLatinoHD :
             }
         }
     }.getOrDefault(bridgeUrl)
-
-
     private fun unpackPackedJs(html: String): String {
         val match = Regex("""eval\(function\(p,a,c,k,e,[dr]\)\{.*?\}\('(.*?)',\s*(\d+),\s*(\d+),\s*'(.*?)'\.split\('\|'\)""", RegexOption.DOT_MATCHES_ALL)
             .find(html) ?: return ""
@@ -409,7 +407,6 @@ abstract class AnimeLatinoHD :
             val nested = FilemoonExtractor(client).videosFromUrl(iframeSrc, prefix = "$label:", headers = baseEmbedHeaders)
             if (nested.isNotEmpty()) return nested
         }
-
         return FilemoonExtractor(client).videosFromUrl(embedUrl, prefix = "$label:", headers = baseEmbedHeaders)
     }
 
