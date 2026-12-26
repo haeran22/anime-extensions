@@ -321,7 +321,8 @@ abstract class AnimeLatinoHD :
             var hlsAttempted = false
 
             val extracted = when {
-                embedUrl.contains("filemoon") ||
+                serverName.equals("Delta", ignoreCase = true) ||
+                    embedUrl.contains("filemoon") ||
                     embedUrl.contains("byse") -> {
                     val host = url.toHttpUrlOrNull()?.host ?: return@parallelCatchingFlatMapBlocking emptyList()
                     val vidHeaders = headers.newBuilder()
@@ -340,9 +341,8 @@ abstract class AnimeLatinoHD :
                     )
                 }
 
-                }
-
                 embedUrl.contains("lplaygo") ||
+
                     embedUrl.contains("lulustream") ||
                     embedUrl.contains("luluvdo") -> {
                     hlsAttempted = true
