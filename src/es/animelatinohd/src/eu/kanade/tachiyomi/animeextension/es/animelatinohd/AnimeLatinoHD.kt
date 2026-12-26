@@ -389,7 +389,6 @@ abstract class AnimeLatinoHD :
                 return listOf(Video(mp4Match, label, mp4Match, headers = playHeaders))
             }
         }
-
         val html = runCatching {
             client.newCall(GET(embedUrl, baseEmbedHeaders)).execute().use { it.body.string() }
         }.getOrNull().orEmpty()
@@ -401,7 +400,6 @@ abstract class AnimeLatinoHD :
         if (!directM3u8.isNullOrBlank()) {
             return listOf(Video(directM3u8, label, directM3u8, headers = playHeaders))
         }
-
         val iframeSrc = Jsoup.parse(html, embedUrl).selectFirst("iframe[src]")?.attr("abs:src")
         if (!iframeSrc.isNullOrBlank() && iframeSrc != embedUrl) {
             val nested = FilemoonExtractor(client).videosFromUrl(iframeSrc, prefix = "$label:", headers = baseEmbedHeaders)
@@ -409,8 +407,6 @@ abstract class AnimeLatinoHD :
         }
         return FilemoonExtractor(client).videosFromUrl(embedUrl, prefix = "$label:", headers = baseEmbedHeaders)
     }
-
-
     override fun videoListParse(response: Response): List<Video> {
         val episodeUrl = response.request.url.toString()
         val html = response.body.string()
@@ -456,18 +452,15 @@ abstract class AnimeLatinoHD :
                         videoNameGen = { quality: String -> "$label ($quality)" },
                     )
                 }
-
                 embedUrl.contains("lplaygo") ||
                     embedUrl.contains("lulustream") ||
                     embedUrl.contains("luluvdo") -> {
                     hlsAttempted = true
                     extractFromHls(url, label)
                 }
-
                 embedUrl.contains("streamtape") -> {
                     StreamTapeExtractor(client).videoFromUrl(url, label)?.let(::listOf).orEmpty()
                 }
-
                 embedUrl.contains("dood") -> {
                     DoodExtractor(client).videoFromUrl(url, label)?.let(::listOf).orEmpty()
                 }
