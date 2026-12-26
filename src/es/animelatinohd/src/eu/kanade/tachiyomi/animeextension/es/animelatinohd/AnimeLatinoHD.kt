@@ -409,12 +409,12 @@ abstract class AnimeLatinoHD :
             var hlsAttempted = false
 
             val extracted = when {
-                embedUrl.contains("filemoon") ||
+                serverName.equals("Delta", ignoreCase = true) ||
+                    embedUrl.contains("filemoon") ||
                     embedUrl.contains("byse") -> {
                     hlsAttempted = true
                     extractFromByse(url, label)
                 }
-
                 embedUrl.contains("filelions") ||
                     embedUrl.contains("lion") ||
                     embedUrl.contains("streamwish") -> {
