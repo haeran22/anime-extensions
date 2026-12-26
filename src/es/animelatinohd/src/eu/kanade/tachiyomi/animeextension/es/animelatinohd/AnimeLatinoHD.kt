@@ -414,11 +414,16 @@ abstract class AnimeLatinoHD :
 
         val serverEntries = playersArray.mapNotNull { element ->
             val obj = runCatching { element.jsonObject }.getOrNull() ?: return@mapNotNull null
-            val bridgeUrl = obj["bridge_url"]?.jsonPrimitive?.content.orEmpty()
-            if (bridgeUrl.isBlank()) return@mapNotNull null
+            val rawBridge = obj["bridge_url"]?.jsonPrimitive?.content.orEmpty().trim()
+            if (rawBridge.isBlank()) return@mapNotNull null
+            val bridgeUrl = when {
+                rawBridge.startsWith("http", ignoreCase = true) -> rawBridge
+                rawBridge.startsWith("//") -> "https:$rawBridge"
+                rawBridge.startsWith("/") -> "$baseUrl$rawBridge"
+                else -> "$baseUrl/$rawBridge"
+            }
             val serverName = obj["server_name"]?.jsonPrimitive?.content.orEmpty()
-            val showDesktop = obj["show_desktop"]?.jsonPrimitive?.booleanOrNull ?: true
-            if (serverName.equals("Gamma", ignoreCase = true) || !showDesktop) {
+            if (serverName.equals("Gamma", ignoreCase = true)) {
                 return@mapNotNull null
             }
             val langRaw = obj["language"]?.jsonPrimitive?.content?.uppercase().orEmpty()
@@ -429,6 +434,7 @@ abstract class AnimeLatinoHD :
             }
             Triple(bridgeUrl, language, serverName)
         }
+
 
         return serverEntries.parallelCatchingFlatMapBlocking { (bridgeUrl, language, serverName) ->
             val url = resolveEmbedUrl(bridgeUrl, episodeUrl)
