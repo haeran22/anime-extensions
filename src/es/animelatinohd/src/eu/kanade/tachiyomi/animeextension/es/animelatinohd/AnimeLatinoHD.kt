@@ -200,28 +200,34 @@ abstract class AnimeLatinoHD :
         )
         client.newCall(request).execute().use { res ->
             val finalUrl = res.request.url.toString()
+            if (finalUrl != bridgeUrl && !finalUrl.contains("animelatinohd") && !finalUrl.contains("website.")) {
+                return@runCatching finalUrl
+            }
             val body = res.body.string()
             val doc = Jsoup.parse(body, finalUrl)
             val iframeSrc = doc.selectFirst("iframe[src]")?.attr("abs:src")
-            if (!iframeSrc.isNullOrBlank() && !iframeSrc.contains("website.")) {
+            if (!iframeSrc.isNullOrBlank() && !iframeSrc.contains("website.") && !iframeSrc.contains("animelatinohd")) {
                 iframeSrc
             } else {
-                val urlMatch = Regex("""https?://[^\s"'<>]+""").findAll(body)
+                val urlMatch = Regex("""https?://[^\s"'<>\\]+""").findAll(body.replace("\\/", "/"))
                     .map { it.value }
                     .firstOrNull {
                         !it.contains("website.") &&
                             !it.contains("animelatinohd") &&
                             !it.contains("google") &&
                             !it.contains("cloudflare") &&
+                            !it.contains("w3.org") &&
                             !it.endsWith(".js") &&
                             !it.endsWith(".css") &&
                             !it.endsWith(".png") &&
-                            !it.endsWith(".jpg")
+                            !it.endsWith(".jpg") &&
+                            !it.endsWith(".svg")
                     }
                 urlMatch ?: finalUrl
             }
         }
     }.getOrDefault(bridgeUrl)
+
 
     private fun unpackPackedJs(html: String): String {
         val match = Regex("""eval\(function\(p,a,c,k,e,[dr]\)\{.*?\}\('(.*?)',\s*(\d+),\s*(\d+),\s*'(.*?)'\.split\('\|'\)""", RegexOption.DOT_MATCHES_ALL)
@@ -301,10 +307,39 @@ abstract class AnimeLatinoHD :
         return listOf(Video(m3u8Url, label, m3u8Url, headers = streamHeaders))
     }
 
+    private fun decryptBysePayload(apiBody: String): String? = runCatching {
+        val root = json.parseToJsonElement(apiBody).jsonObject
+        val playback = root["playback"]?.jsonObject ?: root
+        val payloadB64 = playback["payload"]?.jsonPrimitive?.content ?: return@runCatching null
+        val ivB64 = playback["iv"]?.jsonPrimitive?.content ?: return@runCatching null
+        val keyParts = playback["key_parts"] as? JsonArray
+            ?: playback["keyParts"] as? JsonArray
+            ?: return@runCatching null
+
+        fun b64Decode(str: String): ByteArray {
+            val normalized = str.replace('-', '+').replace('_', '/')
+            val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+            return android.util.Base64.decode(padded, android.util.Base64.DEFAULT)
+        }
+
+        val keyStream = java.io.ByteArrayOutputStream()
+        for (part in keyParts) {
+            keyStream.write(b64Decode(part.jsonPrimitive.content))
+        }
+        val keyBytes = keyStream.toByteArray()
+        val ivBytes = b64Decode(ivB64)
+        val cipherBytes = b64Decode(payloadB64)
+
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        val spec = javax.crypto.spec.GCMParameterSpec(128, ivBytes)
+        cipher.init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(keyBytes, "AES"), spec)
+        String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+    }.getOrNull()
+
     private fun extractFromByse(embedUrl: String, label: String): List<Video> {
         val httpUrl = embedUrl.toHttpUrlOrNull() ?: return emptyList()
         val host = httpUrl.host
-        val mediaId = httpUrl.pathSegments.lastOrNull()?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val mediaId = httpUrl.pathSegments.lastOrNull { it.isNotBlank() } ?: return emptyList()
         val baseEmbedHeaders = headers.newBuilder()
             .add("Referer", embedUrl)
             .add("Origin", "https://$host")
@@ -316,7 +351,6 @@ abstract class AnimeLatinoHD :
             .add("Accept", "*/*")
             .build()
 
-        // 1. Consultar endpoints JSON internos de Byse Frontend SPA
         val apiHeaders = baseEmbedHeaders.newBuilder()
             .add("Accept", "application/json, text/plain, */*")
             .add("X-Requested-With", "XMLHttpRequest")
@@ -334,9 +368,11 @@ abstract class AnimeLatinoHD :
                 }
             }.getOrNull() ?: continue
 
-            val cleanBody = apiBody.replace("\\/", "/")
+            val decrypted = decryptBysePayload(apiBody)
+            val searchable = "${decrypted.orEmpty()}\n${apiBody.replace("\\/", "/")}"
+
             val m3u8Matches = Regex("""https?://[^\s"'\\]+\.m3u8[^\s"'\\]*""")
-                .findAll(cleanBody)
+                .findAll(searchable)
                 .map { it.value }
                 .distinct()
                 .toList()
@@ -349,14 +385,13 @@ abstract class AnimeLatinoHD :
             }
 
             val mp4Match = Regex("""https?://[^\s"'\\]+\.mp4[^\s"'\\]*""")
-                .find(cleanBody)
+                .find(searchable)
                 ?.value
             if (!mp4Match.isNullOrBlank()) {
                 return listOf(Video(mp4Match, label, mp4Match, headers = playHeaders))
             }
         }
 
-        // 2. Fallback: revisar HTML inicial, iframe embebido o script packed
         val html = runCatching {
             client.newCall(GET(embedUrl, baseEmbedHeaders)).execute().use { it.body.string() }
         }.getOrNull().orEmpty()
@@ -377,6 +412,7 @@ abstract class AnimeLatinoHD :
 
         return FilemoonExtractor(client).videosFromUrl(embedUrl, prefix = "$label:", headers = baseEmbedHeaders)
     }
+
 
     override fun videoListParse(response: Response): List<Video> {
         val episodeUrl = response.request.url.toString()
