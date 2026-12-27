@@ -190,8 +190,12 @@ abstract class AnimeLatinoHD :
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val embedUrl = client.get(hoster.hosterUrl, bridgeHeaders).useAsJsoup()
-            .selectFirst("iframe[src]")?.absUrl("src")
+        val bridgeResponse = client.get(hoster.hosterUrl, bridgeHeaders)
+        val finalBridgeUrl = bridgeResponse.request.url.toString()
+        val doc = bridgeResponse.useAsJsoup()
+        val embedUrl = doc.selectFirst("iframe[src]")?.absUrl("src")
+            ?.takeIf { it.isNotBlank() }
+            ?: finalBridgeUrl.takeIf { it != hoster.hosterUrl }
             ?: return emptyList()
         val host = embedUrl.toHttpUrlOrNull()?.host ?: return emptyList()
         val server = hostServer(host) ?: hoster.hosterName.substringAfter("] ")
@@ -213,11 +217,12 @@ abstract class AnimeLatinoHD :
         var webView: WebView? = null
         var lastEmbedHost = embedUrl.toHttpUrlOrNull()?.host ?: "ahetxy.org"
 
-        val streamUrl = withTimeoutOrNull(15_000L) {
+        val streamUrl = withTimeoutOrNull(20_000L) {
             suspendCancellableCoroutine<String?> { continuation ->
                 mainHandler.post {
                     try {
                         webView = WebView(context).apply {
+                            layout(0, 0, 1280, 720)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.mediaPlaybackRequiresUserGesture = false
@@ -238,6 +243,19 @@ abstract class AnimeLatinoHD :
                                         continuation.resume(reqUrl)
                                     }
                                     return super.shouldInterceptRequest(view, request)
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    view?.evaluateJavascript(
+                                        """
+                                        (function() {
+                                            var btn = document.querySelector('button, .play, .vjs-big-play-button, [class*="play"], video');
+                                            if (btn) btn.click();
+                                        })();
+                                        """.trimIndent(),
+                                        null,
+                                    )
                                 }
                             }
 
