@@ -16,12 +16,6 @@ yuzono {
     }
 }
 
-android {
-    defaultConfig {
-        applicationId = "eu.kanade.tachiyomi.animeextension.es.animelatinohd.prueba"
-    }
-}
-
 dependencies {
     implementation(project(":lib:filemoonextractor"))
     implementation(project(":lib:luluextractor"))
