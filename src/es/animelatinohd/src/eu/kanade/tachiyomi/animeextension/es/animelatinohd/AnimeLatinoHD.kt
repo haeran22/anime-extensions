@@ -410,7 +410,8 @@ abstract class AnimeLatinoHD :
         return FilemoonExtractor(client).videosFromUrl(embedUrl, prefix = "$label:", headers = baseEmbedHeaders)
     }
 
-        override fun videoListParse(response: Response): List<Video> {
+    override fun videoListParse(response: Response): List<Video> {
+
         val episodeUrl = response.request.url.toString()
         val html = response.body.string()
         val playersArray = extractPlayersJson(html) ?: return emptyList()
@@ -647,8 +648,9 @@ abstract class AnimeLatinoHD :
             ),
         )
 
-        private class TypeFilter :
+    private class TypeFilter :
         UriPartFilter(
+
             "Tipo",
             arrayOf(
                 Pair("Todos", ""),
