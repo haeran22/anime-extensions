@@ -216,8 +216,9 @@ abstract class AnimeLatinoHD :
         val mainHandler = Handler(Looper.getMainLooper())
         var webView: WebView? = null
         var lastEmbedHost = embedUrl.toHttpUrlOrNull()?.host ?: "ahetxy.org"
+        val seenUrls = java.util.Collections.synchronizedList(mutableListOf<String>())
 
-        val streamUrl = withTimeoutOrNull(25_000L) {
+        val streamUrl = withTimeoutOrNull(22_000L) {
             suspendCancellableCoroutine<String?> { continuation ->
                 mainHandler.post {
                     try {
@@ -230,10 +231,13 @@ abstract class AnimeLatinoHD :
                             }
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
+                            settings.databaseEnabled = true
                             settings.mediaPlaybackRequiresUserGesture = false
+                            settings.javaScriptCanOpenWindowsAutomatically = true
                             settings.loadsImagesAutomatically = false
                             settings.blockNetworkImage = true
                             settings.userAgentString = headers["User-Agent"]
+                            webChromeClient = android.webkit.WebChromeClient()
 
                             val tapRunnable = object : Runnable {
                                 override fun run() {
@@ -273,8 +277,7 @@ abstract class AnimeLatinoHD :
 
                                     if (path.endsWith(".jpg") || path.endsWith(".jpeg") ||
                                         path.endsWith(".png") || path.endsWith(".webp") ||
-                                        path.endsWith(".svg") || path.endsWith(".woff2") ||
-                                        path.endsWith(".css")
+                                        path.endsWith(".svg") || path.endsWith(".woff2")
                                     ) {
                                         return WebResourceResponse(
                                             "text/plain",
@@ -283,12 +286,20 @@ abstract class AnimeLatinoHD :
                                         )
                                     }
 
+                                    if (reqUrl.startsWith("http") &&
+                                        !path.endsWith(".js") &&
+                                        !path.endsWith(".css") &&
+                                        seenUrls.size < 12
+                                    ) {
+                                        seenUrls.add(reqUrl.substringAfter("://").take(50))
+                                    }
+
                                     if (reqUrl.contains("/ukoqs/") || reqUrl.contains("/yue/") || reqUrl.contains("/embed/")) {
                                         request?.url?.host?.takeIf { it.isNotBlank() }?.let {
                                             lastEmbedHost = it
                                         }
                                     }
-                                    if (reqUrl.contains(".m3u8") && continuation.isActive) {
+                                    if ((reqUrl.contains(".m3u8") || reqUrl.contains("/master.")) && continuation.isActive) {
                                         mainHandler.removeCallbacks(tapRunnable)
                                         continuation.resume(reqUrl)
                                     }
@@ -298,7 +309,7 @@ abstract class AnimeLatinoHD :
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
                                     mainHandler.removeCallbacks(tapRunnable)
-                                    mainHandler.postDelayed(tapRunnable, 1_500L)
+                                    mainHandler.postDelayed(tapRunnable, 1_200L)
                                 }
                             }
 
@@ -307,7 +318,8 @@ abstract class AnimeLatinoHD :
                                 mapOf("Referer" to "$baseUrl/"),
                             )
                         }
-                    } catch (_: Throwable) {
+                    } catch (e: Throwable) {
+                        seenUrls.add("ERR:${e.javaClass.simpleName}")
                         if (continuation.isActive) continuation.resume(null)
                     }
                 }
@@ -332,7 +344,16 @@ abstract class AnimeLatinoHD :
             }
         }
 
-        if (streamUrl.isNullOrBlank()) return emptyList()
+        if (streamUrl.isNullOrBlank()) {
+            val trace = seenUrls.joinToString(" > ").ifEmpty { "NONE($embedUrl)" }
+            return listOf(
+                Video(
+                    "https://example.com",
+                    "DBG_WV: $trace",
+                    "https://example.com",
+                ),
+            )
+        }
 
         val playHeaders = headers.newBuilder()
             .add("Referer", "https://$lastEmbedHost/")
