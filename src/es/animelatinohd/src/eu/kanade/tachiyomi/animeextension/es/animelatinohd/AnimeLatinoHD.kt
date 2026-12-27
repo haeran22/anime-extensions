@@ -1,13 +1,15 @@
 package eu.kanade.tachiyomi.animeextension.es.animelatinohd
 
+import android.annotation.SuppressLint
+import android.app.Application
+import android.os.Handler
+import android.os.Looper
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
-import aniyomi.lib.doodextractor.DoodExtractor
-import aniyomi.lib.filemoonextractor.FilemoonExtractor
-import aniyomi.lib.okruextractor.OkruExtractor
-import aniyomi.lib.streamtapeextractor.StreamTapeExtractor
-import aniyomi.lib.streamwishextractor.StreamWishExtractor
-import eu.kanade.tachiyomi.animeextension.es.animelatinohd.extractors.SolidFilesExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -15,10 +17,16 @@ import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpLegacySource
+import eu.kanade.tachiyomi.lib.doodextractor.DoodExtractor
+import eu.kanade.tachiyomi.lib.filemoonextractor.FilemoonExtractor
+import eu.kanade.tachiyomi.lib.okruextractor.OkruExtractor
+import eu.kanade.tachiyomi.lib.solidfilesextractor.SolidFilesExtractor
+import eu.kanade.tachiyomi.lib.streamtapeextractor.StreamTapeExtractor
+import eu.kanade.tachiyomi.lib.streamwishextractor.StreamWishExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import keiyoushi.annotation.Source
-import keiyoushi.utils.AnimeHttpLegacySource
+import keiyoushi.source.annotations.Source
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import kotlinx.serialization.json.Json
@@ -30,7 +38,11 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import uy.kohesive.injekt.injectLazy
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @Source
 abstract class AnimeLatinoHD :
@@ -304,110 +316,70 @@ abstract class AnimeLatinoHD :
         return listOf(Video(m3u8Url, label, m3u8Url, headers = streamHeaders))
     }
 
-    private fun decryptBysePayload(apiBody: String): String? = runCatching {
-        val root = json.parseToJsonElement(apiBody).jsonObject
-        val playback = root["playback"]?.jsonObject ?: root
-        val payloadB64 = playback["payload"]?.jsonPrimitive?.content ?: return@runCatching null
-        val ivB64 = playback["iv"]?.jsonPrimitive?.content ?: return@runCatching null
-        val keyParts = playback["key_parts"] as? JsonArray
-            ?: playback["keyParts"] as? JsonArray
-            ?: return@runCatching null
-
-        fun b64Decode(str: String): ByteArray {
-            val normalized = str.replace('-', '+').replace('_', '/')
-            val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
-            return android.util.Base64.decode(padded, android.util.Base64.DEFAULT)
-        }
-
-        val keyStream = java.io.ByteArrayOutputStream()
-        for (part in keyParts) {
-            keyStream.write(b64Decode(part.jsonPrimitive.content))
-        }
-        val keyBytes = keyStream.toByteArray()
-        val ivBytes = b64Decode(ivB64)
-        val cipherBytes = b64Decode(payloadB64)
-
-        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-        val spec = javax.crypto.spec.GCMParameterSpec(128, ivBytes)
-        cipher.init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(keyBytes, "AES"), spec)
-        String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
-    }.getOrNull()
-
+        @SuppressLint("SetJavaScriptEnabled")
     private fun extractFromByse(embedUrl: String, label: String): List<Video> {
-        val httpUrl = embedUrl.toHttpUrlOrNull() ?: return emptyList()
-        val host = httpUrl.host
-        val mediaId = httpUrl.pathSegments.lastOrNull { it.isNotBlank() } ?: return emptyList()
-        val baseEmbedHeaders = headers.newBuilder()
-            .add("Referer", embedUrl)
-            .add("Origin", "https://$host")
-            .build()
+        val context = Injekt.get<Application>()
+        val latch = CountDownLatch(1)
+        var foundM3u8: String? = null
+        var lastEmbedHost: String = embedUrl.toHttpUrlOrNull()?.host ?: "ahetxy.org"
+        var webView: WebView? = null
 
+        val mainHandler = Handler(Looper.getMainLooper())
+        mainHandler.post {
+            try {
+                webView = WebView(context).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    settings.userAgentString = headers["User-Agent"]
+
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                        ): WebResourceResponse? {
+                            val reqUrl = request?.url?.toString().orEmpty()
+                            if (reqUrl.contains("/ukoqs/") || reqUrl.contains("/embed/")) {
+                                request?.url?.host?.takeIf { it.isNotBlank() }?.let {
+                                    lastEmbedHost = it
+                                }
+                            }
+                            if (reqUrl.contains(".m3u8") && foundM3u8 == null) {
+                                foundM3u8 = reqUrl
+                                latch.countDown()
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+                    }
+
+                    loadUrl(
+                        embedUrl,
+                        mapOf("Referer" to "https://website.animelatinohd.com/"),
+                    )
+                }
+            } catch (_: Throwable) {
+                latch.countDown()
+            }
+        }
+
+        latch.await(15, TimeUnit.SECONDS)
+
+        mainHandler.post {
+            try {
+                webView?.stopLoading()
+                webView?.destroy()
+            } catch (_: Throwable) {
+            }
+        }
+
+        val streamUrl = foundM3u8 ?: return emptyList()
         val playHeaders = headers.newBuilder()
-            .add("Referer", "https://$host/")
-            .add("Origin", "https://$host")
+            .add("Referer", "https://$lastEmbedHost/")
+            .add("Origin", "https://$lastEmbedHost")
             .add("Accept", "*/*")
             .build()
 
-        val apiHeaders = baseEmbedHeaders.newBuilder()
-            .add("Accept", "application/json, text/plain, */*")
-            .add("X-Requested-With", "XMLHttpRequest")
-            .build()
-
-        val apiEndpoints = listOf(
-            "https://$host/api/videos/$mediaId/embed/playback",
-            "https://$host/api/videos/$mediaId/embed/details",
-        )
-
-        for (apiUrl in apiEndpoints) {
-            val apiBody = runCatching {
-                client.newCall(GET(apiUrl, apiHeaders)).execute().use { res ->
-                    if (res.isSuccessful) res.body.string() else null
-                }
-            }.getOrNull() ?: continue
-
-            val decrypted = decryptBysePayload(apiBody)
-            val searchable = "${decrypted.orEmpty()}\n${apiBody.replace("\\/", "/")}"
-
-            val m3u8Matches = Regex("""https?://[^\s"'\\]+\.m3u8[^\s"'\\]*""")
-                .findAll(searchable)
-                .map { it.value }
-                .distinct()
-                .toList()
-
-            if (m3u8Matches.isNotEmpty()) {
-                return m3u8Matches.mapIndexed { idx, streamUrl ->
-                    val suffix = if (m3u8Matches.size > 1) " (${idx + 1})" else ""
-                    Video(streamUrl, "$label$suffix", streamUrl, headers = playHeaders)
-                }
-            }
-
-            val mp4Match = Regex("""https?://[^\s"'\\]+\.mp4[^\s"'\\]*""")
-                .find(searchable)
-                ?.value
-            if (!mp4Match.isNullOrBlank()) {
-                return listOf(Video(mp4Match, label, mp4Match, headers = playHeaders))
-            }
-        }
-
-        val html = runCatching {
-            client.newCall(GET(embedUrl, baseEmbedHeaders)).execute().use { it.body.string() }
-        }.getOrNull().orEmpty()
-
-        val unpacked = unpackPackedJs(html)
-        val directM3u8 = Regex("""https?://[^\s"'<>]+\.m3u8[^\s"'<>]*""")
-            .find("$html\n$unpacked")
-            ?.value
-        if (!directM3u8.isNullOrBlank()) {
-            return listOf(Video(directM3u8, label, directM3u8, headers = playHeaders))
-        }
-
-        val iframeSrc = Jsoup.parse(html, embedUrl).selectFirst("iframe[src]")?.attr("abs:src")
-        if (!iframeSrc.isNullOrBlank() && iframeSrc != embedUrl) {
-            val nested = FilemoonExtractor(client).videosFromUrl(iframeSrc, prefix = "$label:", headers = baseEmbedHeaders)
-            if (nested.isNotEmpty()) return nested
-        }
-
-        return FilemoonExtractor(client).videosFromUrl(embedUrl, prefix = "$label:", headers = baseEmbedHeaders)
+        return listOf(Video(streamUrl, label, streamUrl, headers = playHeaders))
     }
 
     override fun videoListParse(response: Response): List<Video> {
