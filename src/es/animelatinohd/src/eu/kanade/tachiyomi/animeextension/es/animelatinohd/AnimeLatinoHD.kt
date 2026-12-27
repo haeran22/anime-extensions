@@ -169,7 +169,7 @@ abstract class AnimeLatinoHD :
         episode_number = number
         date_upload = dateFormat.tryParse(createdAt?.take(19))
     }
-    
+
     // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val players = client.get(baseUrl + episode.url).useAsJsoup().extractNextJs<EpisodePageDto>()?.players
