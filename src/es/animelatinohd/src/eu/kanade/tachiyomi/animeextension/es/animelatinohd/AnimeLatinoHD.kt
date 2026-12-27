@@ -192,32 +192,20 @@ abstract class AnimeLatinoHD :
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val bridgeResponse = client.get(hoster.hosterUrl, bridgeHeaders)
         val finalBridgeUrl = bridgeResponse.request.url.toString()
-        val rawHtml = bridgeResponse.body.string()
-        val doc = org.jsoup.Jsoup.parse(rawHtml, finalBridgeUrl)
+        val doc = bridgeResponse.useAsJsoup()
         val embedUrl = doc.selectFirst("iframe[src]")?.absUrl("src")
             ?.takeIf { it.isNotBlank() }
             ?: finalBridgeUrl.takeIf { it != hoster.hosterUrl }
-            ?: return listOf(
-                Video(
-                    "https://example.com",
-                    "DBG1_NO_IFRAME: ${hoster.hosterName} | ${rawHtml.take(120)}",
-                    "https://example.com",
-                ),
-            )
+            ?: return emptyList()
         val host = embedUrl.toHttpUrlOrNull()?.host ?: return emptyList()
         val server = hostServer(host) ?: hoster.hosterName.substringAfter("] ")
         return withContext(Dispatchers.IO) {
             when (server) {
                 "Filemoon" -> extractFromDelta(embedUrl)
+                    .ifEmpty { filemoonExtractor.videosFromUrl(embedUrl, headers = headers) }
                 "Lulu" -> luluExtractor.videosFromUrl(embedUrl, "")
                 "VOE" -> voeExtractor.videosFromUrl(embedUrl)
-                else -> listOf(
-                    Video(
-                        "https://example.com",
-                        "DBG2_OTHER: $server | $embedUrl",
-                        "https://example.com",
-                    ),
-                )
+                else -> emptyList()
             }
         }
     }
@@ -228,18 +216,51 @@ abstract class AnimeLatinoHD :
         val mainHandler = Handler(Looper.getMainLooper())
         var webView: WebView? = null
         var lastEmbedHost = embedUrl.toHttpUrlOrNull()?.host ?: "ahetxy.org"
-        val seenUrls = java.util.Collections.synchronizedList(mutableListOf<String>())
 
-        val streamUrl = withTimeoutOrNull(12_000L) {
+        val streamUrl = withTimeoutOrNull(25_000L) {
             suspendCancellableCoroutine<String?> { continuation ->
                 mainHandler.post {
                     try {
                         webView = WebView(context).apply {
                             layout(0, 0, 1280, 720)
+                            android.webkit.CookieManager.getInstance().apply {
+                                setAcceptCookie(true)
+                                setAcceptThirdPartyCookies(this@apply, true)
+                            }
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.mediaPlaybackRequiresUserGesture = false
+                            settings.loadsImagesAutomatically = false
+                            settings.blockNetworkImage = true
                             settings.userAgentString = headers["User-Agent"]
+
+                            val tapRunnable = object : Runnable {
+                                override fun run() {
+                                    if (!continuation.isActive) return
+                                    val now = android.os.SystemClock.uptimeMillis()
+                                    val down = android.view.MotionEvent.obtain(
+                                        now,
+                                        now,
+                                        android.view.MotionEvent.ACTION_DOWN,
+                                        640f,
+                                        360f,
+                                        0,
+                                    )
+                                    val up = android.view.MotionEvent.obtain(
+                                        now,
+                                        now + 50,
+                                        android.view.MotionEvent.ACTION_UP,
+                                        640f,
+                                        360f,
+                                        0,
+                                    )
+                                    dispatchTouchEvent(down)
+                                    dispatchTouchEvent(up)
+                                    down.recycle()
+                                    up.recycle()
+                                    mainHandler.postDelayed(this, 1_000L)
+                                }
+                            }
 
                             webViewClient = object : WebViewClient() {
                                 override fun shouldInterceptRequest(
@@ -247,18 +268,36 @@ abstract class AnimeLatinoHD :
                                     request: WebResourceRequest?,
                                 ): WebResourceResponse? {
                                     val reqUrl = request?.url?.toString().orEmpty()
-                                    if (reqUrl.startsWith("http") && seenUrls.size < 15) {
-                                        seenUrls.add(reqUrl.substringAfter("://").take(45))
+                                    val path = request?.url?.path.orEmpty().lowercase()
+
+                                    if (path.endsWith(".jpg") || path.endsWith(".jpeg") ||
+                                        path.endsWith(".png") || path.endsWith(".webp") ||
+                                        path.endsWith(".svg") || path.endsWith(".woff2") ||
+                                        path.endsWith(".css")
+                                    ) {
+                                        return WebResourceResponse(
+                                            "text/plain",
+                                            "UTF-8",
+                                            java.io.ByteArrayInputStream(ByteArray(0)),
+                                        )
                                     }
-                                    if (reqUrl.contains("/ukoqs/") || reqUrl.contains("/embed/")) {
+
+                                    if (reqUrl.contains("/ukoqs/") || reqUrl.contains("/yue/") || reqUrl.contains("/embed/")) {
                                         request?.url?.host?.takeIf { it.isNotBlank() }?.let {
                                             lastEmbedHost = it
                                         }
                                     }
                                     if (reqUrl.contains(".m3u8") && continuation.isActive) {
+                                        mainHandler.removeCallbacks(tapRunnable)
                                         continuation.resume(reqUrl)
                                     }
                                     return super.shouldInterceptRequest(view, request)
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    mainHandler.removeCallbacks(tapRunnable)
+                                    mainHandler.postDelayed(tapRunnable, 1_500L)
                                 }
                             }
 
@@ -267,8 +306,7 @@ abstract class AnimeLatinoHD :
                                 mapOf("Referer" to "$baseUrl/"),
                             )
                         }
-                    } catch (e: Throwable) {
-                        seenUrls.add("ERR:${e.javaClass.simpleName}:${e.message}")
+                    } catch (_: Throwable) {
                         if (continuation.isActive) continuation.resume(null)
                     }
                 }
@@ -293,16 +331,7 @@ abstract class AnimeLatinoHD :
             }
         }
 
-        if (streamUrl.isNullOrBlank()) {
-            val trace = seenUrls.joinToString(" > ").ifEmpty { "NONE($embedUrl)" }
-            return listOf(
-                Video(
-                    "https://example.com",
-                    "DBG3_WV: $trace",
-                    "https://example.com",
-                ),
-            )
-        }
+        if (streamUrl.isNullOrBlank()) return emptyList()
 
         val playHeaders = headers.newBuilder()
             .add("Referer", "https://$lastEmbedHost/")
