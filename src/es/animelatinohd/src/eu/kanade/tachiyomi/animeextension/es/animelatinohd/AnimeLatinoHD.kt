@@ -1,5 +1,13 @@
 package eu.kanade.tachiyomi.animeextension.es.animelatinohd
 
+import android.annotation.SuppressLint
+import android.app.Application
+import android.os.Handler
+import android.os.Looper
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.luluextractor.LuluExtractor
@@ -24,15 +32,20 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.coroutines.resume
 
 @Source
 abstract class AnimeLatinoHD :
@@ -156,7 +169,6 @@ abstract class AnimeLatinoHD :
         episode_number = number
         date_upload = dateFormat.tryParse(createdAt?.take(19))
     }
-
     // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val players = client.get(baseUrl + episode.url).useAsJsoup().extractNextJs<EpisodePageDto>()?.players
@@ -184,12 +196,89 @@ abstract class AnimeLatinoHD :
         val server = hostServer(host) ?: hoster.hosterName.substringAfter("] ")
         return withContext(Dispatchers.IO) {
             when (server) {
-                "Filemoon" -> filemoonExtractor.videosFromUrl(embedUrl, headers = headers)
+                "Filemoon" -> extractFromDelta(embedUrl)
+                    .ifEmpty { filemoonExtractor.videosFromUrl(embedUrl, headers = headers) }
                 "Lulu" -> luluExtractor.videosFromUrl(embedUrl, "")
                 "VOE" -> voeExtractor.videosFromUrl(embedUrl)
                 else -> emptyList()
             }
         }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun extractFromDelta(embedUrl: String): List<Video> {
+        val context = Injekt.get<Application>()
+        val mainHandler = Handler(Looper.getMainLooper())
+        var webView: WebView? = null
+        var lastEmbedHost = embedUrl.toHttpUrlOrNull()?.host ?: "ahetxy.org"
+
+        val streamUrl = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<String?> { continuation ->
+                mainHandler.post {
+                    try {
+                        webView = WebView(context).apply {
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.mediaPlaybackRequiresUserGesture = false
+                            settings.userAgentString = headers["User-Agent"]
+
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): WebResourceResponse? {
+                                    val reqUrl = request?.url?.toString().orEmpty()
+                                    if (reqUrl.contains("/ukoqs/") || reqUrl.contains("/embed/")) {
+                                        request?.url?.host?.takeIf { it.isNotBlank() }?.let {
+                                            lastEmbedHost = it
+                                        }
+                                    }
+                                    if (reqUrl.contains(".m3u8") && continuation.isActive) {
+                                        continuation.resume(reqUrl)
+                                    }
+                                    return super.shouldInterceptRequest(view, request)
+                                }
+                            }
+
+                            loadUrl(
+                                embedUrl,
+                                mapOf("Referer" to "$baseUrl/"),
+                            )
+                        }
+                    } catch (_: Throwable) {
+                        if (continuation.isActive) continuation.resume(null)
+                    }
+                }
+
+                continuation.invokeOnCancellation {
+                    mainHandler.post {
+                        try {
+                            webView?.stopLoading()
+                            webView?.destroy()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+        }
+
+        mainHandler.post {
+            try {
+                webView?.stopLoading()
+                webView?.destroy()
+            } catch (_: Throwable) {
+            }
+        }
+
+        if (streamUrl.isNullOrBlank()) return emptyList()
+
+        val playHeaders = headers.newBuilder()
+            .add("Referer", "https://$lastEmbedHost/")
+            .add("Origin", "https://$lastEmbedHost")
+            .add("Accept", "*/*")
+            .build()
+
+        return listOf(Video(streamUrl, "Auto", streamUrl, headers = playHeaders))
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
@@ -207,7 +296,7 @@ abstract class AnimeLatinoHD :
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
 
     private fun hostServer(host: String) = when {
-        "filemoon" in host || "byse" in host -> "Filemoon"
+        "filemoon" in host || "byse" in host || "ahetxy" in host -> "Filemoon"
         "lulu" in host -> "Lulu"
         "voe" in host -> "VOE"
         else -> null
