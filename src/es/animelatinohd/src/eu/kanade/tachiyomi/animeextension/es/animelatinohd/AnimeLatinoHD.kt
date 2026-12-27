@@ -222,10 +222,11 @@ abstract class AnimeLatinoHD :
                 mainHandler.post {
                     try {
                         webView = WebView(context).apply {
+                            val targetWebView = this
                             layout(0, 0, 1280, 720)
                             android.webkit.CookieManager.getInstance().apply {
                                 setAcceptCookie(true)
-                                setAcceptThirdPartyCookies(this@apply, true)
+                                setAcceptThirdPartyCookies(targetWebView, true)
                             }
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
