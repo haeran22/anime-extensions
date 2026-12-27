@@ -44,7 +44,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 @Source
-class AnimeLatinoHD :
+abstract class AnimeLatinoHD :
     AnimeHttpLegacySource(),
     ConfigurableAnimeSource {
 
