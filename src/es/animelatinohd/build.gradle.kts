@@ -5,14 +5,20 @@ plugins {
 }
 
 yuzono {
-    name = "AnimeLatinoHD"
-    versionCode = 501
+    name = "AnimeLatinoHD prueba"
+    versionCode = 502
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "es"
         baseUrl = "https://www.animelatinohd.com"
+    }
+}
+
+android {
+    defaultConfig {
+        applicationId = "eu.kanade.tachiyomi.animeextension.es.animelatinohd.prueba"
     }
 }
 
