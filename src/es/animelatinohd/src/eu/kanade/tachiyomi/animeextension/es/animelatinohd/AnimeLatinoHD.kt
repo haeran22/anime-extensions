@@ -19,7 +19,6 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpLegacySource
 import eu.kanade.tachiyomi.lib.doodextractor.DoodExtractor
-import eu.kanade.tachiyomi.lib.filemoonextractor.FilemoonExtractor
 import eu.kanade.tachiyomi.lib.okruextractor.OkruExtractor
 import eu.kanade.tachiyomi.lib.solidfilesextractor.SolidFilesExtractor
 import eu.kanade.tachiyomi.lib.streamtapeextractor.StreamTapeExtractor
@@ -316,7 +315,7 @@ abstract class AnimeLatinoHD :
         return listOf(Video(m3u8Url, label, m3u8Url, headers = streamHeaders))
     }
 
-        @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint("SetJavaScriptEnabled")
     private fun extractFromByse(embedUrl: String, label: String): List<Video> {
         val context = Injekt.get<Application>()
         val latch = CountDownLatch(1)
