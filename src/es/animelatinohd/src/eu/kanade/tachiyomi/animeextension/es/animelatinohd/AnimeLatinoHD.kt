@@ -411,7 +411,6 @@ abstract class AnimeLatinoHD :
     }
 
     override fun videoListParse(response: Response): List<Video> {
-
         val episodeUrl = response.request.url.toString()
         val html = response.body.string()
         val playersArray = extractPlayersJson(html) ?: return emptyList()
