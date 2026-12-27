@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AnimeLatinoHD"
-    versionCode = 61
+    versionCode = 500
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
