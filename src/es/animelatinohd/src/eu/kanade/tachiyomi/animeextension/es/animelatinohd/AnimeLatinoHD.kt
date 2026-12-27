@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.app.Application
 import android.os.Handler
 import android.os.Looper
+import android.preference.ListPreference
+import android.preference.PreferenceScreen
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -20,7 +22,6 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpLegacySource
 import eu.kanade.tachiyomi.lib.doodextractor.DoodExtractor
 import eu.kanade.tachiyomi.lib.okruextractor.OkruExtractor
-import eu.kanade.tachiyomi.lib.solidfilesextractor.SolidFilesExtractor
 import eu.kanade.tachiyomi.lib.streamtapeextractor.StreamTapeExtractor
 import eu.kanade.tachiyomi.lib.streamwishextractor.StreamWishExtractor
 import eu.kanade.tachiyomi.network.GET
@@ -452,8 +453,10 @@ abstract class AnimeLatinoHD :
                     OkruExtractor(client).videosFromUrl(url, label)
                 }
 
-                embedUrl.contains("solidfiles") -> {
-                    SolidFilesExtractor(client).videosFromUrl(url, label)
+                embedUrl.contains("solidfiles") ||
+                    embedUrl.contains("od.lk") ||
+                    embedUrl.contains("cldup.com") -> {
+                    extractDirectVideo(url, label)
                 }
 
                 embedUrl.contains("od.lk") || embedUrl.contains("cldup.com") -> {
