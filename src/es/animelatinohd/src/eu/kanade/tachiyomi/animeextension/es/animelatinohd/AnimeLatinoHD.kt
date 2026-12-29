@@ -499,8 +499,8 @@ abstract class AnimeLatinoHD :
 
         return listOf(Video(streamUrl, "Auto", streamUrl, headers = playHeaders))
     }
-
-    private val bridgeHeaders get() = headers.newBuilder().set("Referer", "$baseUrl/").build()
+    private val bridgeHeaders
+        get() = headers.newBuilder().set("Referer", "$baseUrl/").build()
 
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
     private val luluExtractor by lazy { LuluExtractor(client, headers) }
