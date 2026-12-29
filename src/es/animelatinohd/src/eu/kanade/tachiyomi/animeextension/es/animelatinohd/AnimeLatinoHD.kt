@@ -287,6 +287,44 @@ abstract class AnimeLatinoHD :
                                         reqHost.contains("popads") ||
                                         reqHost.contains("adsterra") ||
                                         reqHost.contains("monetag") ||
+                                        path.endsWith(".jpg") || path.endsWith(".jpeg") ||
+                                        path.endsWith(".png") || path.endsWith(".webp") ||
+                                        path.endsWith(".svg") || path.endsWith(".woff2")
+                                    ) {
+                                        return WebResourceResponse(
+                                            "text/plain",
+                                            "UTF-8",
+                                            java.io.ByteArrayInputStream(ByteArray(0)),
+                                        )
+                                    }
+
+                                    if (reqUrl.contains("/api/videos/") && reqHost.isNotBlank()) {
+                                        lastEmbedHost = reqHost.removePrefix("hello.")
+                                    }
+                                    if ((reqUrl.contains(".m3u8") || reqUrl.contains("/master.")) && continuation.isActive) {
+                                        mainHandler.removeCallbacks(tapRunnable)
+                                        continuation.resume(reqUrl)
+                                    }
+                                    return super.shouldInterceptRequest(view, request)
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    mainHandler.removeCallbacks(tapRunnable)
+                                    mainHandler.postDelayed(tapRunnable, 1_000L)
+                                }
+                            }
+
+                            loadUrl(
+                                embedUrl,
+                                mapOf("Referer" to "$baseUrl/"),
+                            )
+                        }
+                    } catch (_: Throwable) {
+                        if (continuation.isActive) continuation.resume(null)
+                    }
+                }
+
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun extractFromDelta(embedUrl: String): List<Video> {
         val context = Injekt.get<Application>()
@@ -539,4 +577,4 @@ abstract class AnimeLatinoHD :
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
     }
-}
+    }
