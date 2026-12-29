@@ -579,4 +579,3 @@ abstract class AnimeLatinoHD :
         private const val PREF_QUALITY_DEFAULT = "1080"
     }
 }
-
