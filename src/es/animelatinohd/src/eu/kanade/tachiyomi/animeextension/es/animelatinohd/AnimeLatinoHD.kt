@@ -499,6 +499,7 @@ abstract class AnimeLatinoHD :
 
         return listOf(Video(streamUrl, "Auto", streamUrl, headers = playHeaders))
     }
+    
     private val bridgeHeaders
         get() = headers.newBuilder().set("Referer", "$baseUrl/").build()
 
