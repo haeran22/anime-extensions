@@ -499,7 +499,7 @@ abstract class AnimeLatinoHD :
 
         return listOf(Video(streamUrl, "Auto", streamUrl, headers = playHeaders))
     }
-    
+
     private val bridgeHeaders
         get() = headers.newBuilder().set("Referer", "$baseUrl/").build()
 
@@ -578,4 +578,5 @@ abstract class AnimeLatinoHD :
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
     }
-    }
+}
+
