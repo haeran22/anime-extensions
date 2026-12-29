@@ -336,10 +336,10 @@ abstract class AnimeLatinoHD :
             if (target == null) return
             try {
                 target.stopLoading()
-                target.evaluateJavascript(
-                    "document.querySelectorAll('video,audio').forEach(e=>{e.pause();e.muted=true;e.src='';});",
+                 evaluateJavascript(
+                    "document.querySelectorAll('video,audio').forEach(e=>{e.muted=true;e.volume=0;});",
                     null,
-                )
+                    )
                 target.loadUrl("about:blank")
                 target.onPause()
                 target.removeAllViews()
