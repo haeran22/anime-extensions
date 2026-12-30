@@ -300,6 +300,8 @@ abstract class AnimeLatinoHD :
             suspendCancellableCoroutine<String?> { continuation ->
                 mainHandler.post {
                     try {
+                        var hasLoadedEmbed = false
+
                         webView = WebView(context).apply {
                             val targetWebView = this
                             layout(0, 0, 1280, 720)
@@ -317,7 +319,6 @@ abstract class AnimeLatinoHD :
                             settings.useWideViewPort = true
                             settings.loadWithOverviewMode = true
                             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                            settings.userAgentString = settings.userAgentString.replace("; wv", "")
                             webChromeClient = android.webkit.WebChromeClient()
 
                             fun handleDetectedEmbed(rawEmbed: String, runnable: Runnable) {
@@ -333,8 +334,8 @@ abstract class AnimeLatinoHD :
                                         webView = null
                                     }
                                     continuation.resume("EMBED:$cleanSrc")
-                                } else if (server == "Filemoon" && currentPageUrl != cleanSrc) {
-                                    currentPageUrl = cleanSrc
+                                } else if (server == "Filemoon" && !hasLoadedEmbed) {
+                                    hasLoadedEmbed = true
                                     loadUrl(cleanSrc, mapOf("Referer" to bridgeUrl))
                                 }
                             }
@@ -344,7 +345,18 @@ abstract class AnimeLatinoHD :
                                     if (!continuation.isActive) return
                                     val activeUrl = url.orEmpty()
                                     if (activeUrl.startsWith("http") && !activeUrl.contains("animelatinohd.com")) {
-                                        handleDetectedEmbed(activeUrl, this)
+                                        hasLoadedEmbed = true
+                                        detectedEmbedUrl = activeUrl
+                                        activeUrl.toHttpUrlOrNull()?.host?.let { lastEmbedHost = it }
+                                        if (server != "Filemoon" && continuation.isActive) {
+                                            mainHandler.removeCallbacks(this)
+                                            mainHandler.post {
+                                                destroyWebViewSafely(webView)
+                                                webView = null
+                                            }
+                                            continuation.resume("EMBED:$activeUrl")
+                                            return
+                                        }
                                     }
 
                                     evaluateJavascript(
@@ -366,7 +378,7 @@ abstract class AnimeLatinoHD :
                                         """.trimIndent(),
                                     ) { result ->
                                         val cleanSrc = result?.trim('"').orEmpty()
-                                        if (cleanSrc.isNotEmpty()) {
+                                        if (cleanSrc.isNotEmpty() && !hasLoadedEmbed) {
                                             handleDetectedEmbed(cleanSrc, this)
                                         }
                                     }
@@ -392,7 +404,7 @@ abstract class AnimeLatinoHD :
                                     dispatchTouchEvent(up)
                                     down.recycle()
                                     up.recycle()
-                                    mainHandler.postDelayed(this, 1_000L)
+                                    mainHandler.postDelayed(this, 1_500L)
                                 }
                             }
 
@@ -444,7 +456,7 @@ abstract class AnimeLatinoHD :
                                         null,
                                     )
                                     mainHandler.removeCallbacks(tapRunnable)
-                                    mainHandler.postDelayed(tapRunnable, 800L)
+                                    mainHandler.postDelayed(tapRunnable, 1_200L)
                                 }
                             }
 
