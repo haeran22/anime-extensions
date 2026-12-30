@@ -501,7 +501,7 @@ abstract class AnimeLatinoHD :
 
         return listOf(Video(streamUrl, "Auto", streamUrl, headers = playHeaders))
     }
-    
+
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
     private val luluExtractor by lazy { LuluExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
