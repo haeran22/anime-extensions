@@ -522,7 +522,7 @@ abstract class AnimeLatinoHD :
                         variants.add(Video(variantUrl, label, variantUrl, headers = playHeaders))
                     }
                 }
-                variants.distinctBy { it.quality }
+                variants.distinctBy { it.videoUrl }
             }.getOrDefault(emptyList())
             if (hlsVideos.isNotEmpty()) return hlsVideos
         }
