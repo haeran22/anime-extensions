@@ -174,10 +174,12 @@ abstract class AnimeLatinoHD :
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val players = client.get(baseUrl + episode.url).useAsJsoup().extractNextJs<EpisodePageDto>()?.players
             ?: error("No se encontraron los servidores")
-        return players.map { player ->
-            val server = SERVER_NAMES[player.serverName.lowercase()] ?: player.serverName
-            Hoster(hosterUrl = player.bridgeUrl, hosterName = "[${player.language}] $server")
-        }
+        return players
+            .filter { !it.serverName.equals("gamma", ignoreCase = true) }
+            .map { player ->
+                val server = SERVER_NAMES[player.serverName.lowercase()] ?: player.serverName
+                Hoster(hosterUrl = player.bridgeUrl, hosterName = "[${player.language}] $server")
+            }
     }
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
@@ -190,32 +192,19 @@ abstract class AnimeLatinoHD :
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val bridgeResponse = client.get(hoster.hosterUrl, bridgeHeaders)
-        val finalBridgeUrl = bridgeResponse.request.url.toString()
-        val doc = bridgeResponse.useAsJsoup()
-        val embedUrl = doc.selectFirst("iframe[src]")?.absUrl("src")
-            ?.takeIf { it.isNotBlank() }
-            ?: finalBridgeUrl.takeIf { it != hoster.hosterUrl }
-            ?: return emptyList()
-        val host = embedUrl.toHttpUrlOrNull()?.host ?: return emptyList()
-        val server = hostServer(host) ?: hoster.hosterName.substringAfter("] ")
+        val server = hoster.hosterName.substringAfter("] ")
         return withContext(Dispatchers.IO) {
-            when (server) {
-                "Filemoon" -> extractFromDelta(embedUrl)
-                    .ifEmpty { filemoonExtractor.videosFromUrl(embedUrl, headers = headers) }
-                "Lulu" -> luluExtractor.videosFromUrl(embedUrl, "")
-                "VOE" -> voeExtractor.videosFromUrl(embedUrl)
-                else -> emptyList()
-            }
+            extractFromBridgeWebView(hoster.hosterUrl, server)
         }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun extractFromDelta(embedUrl: String): List<Video> {
+    private suspend fun extractFromBridgeWebView(bridgeUrl: String, server: String): List<Video> {
         val context = Injekt.get<Application>()
         val mainHandler = Handler(Looper.getMainLooper())
         var webView: WebView? = null
-        var lastEmbedHost = embedUrl.toHttpUrlOrNull()?.host ?: "ahetxy.org"
+        var lastEmbedHost = "ahetxy.org"
+        var detectedEmbedUrl: String? = null
 
         fun destroyWebViewSafely(target: WebView?) {
             if (target == null) return
@@ -258,9 +247,31 @@ abstract class AnimeLatinoHD :
                                 override fun run() {
                                     if (!continuation.isActive) return
                                     evaluateJavascript(
-                                        "document.querySelectorAll('video,audio').forEach(e=>{e.muted=true;e.volume=0;});",
-                                        null,
-                                    )
+                                        """
+                                        (function() {
+                                            document.querySelectorAll('video,audio').forEach(e=>{e.muted=true;e.volume=0;});
+                                            var iframe = document.querySelector('iframe[src]');
+                                            if (iframe && iframe.src && !iframe.src.startsWith('about:')) {
+                                                return iframe.src;
+                                            }
+                                            return '';
+                                        })();
+                                        """.trimIndent(),
+                                    ) { result ->
+                                        val cleanSrc = result?.trim('"').orEmpty()
+                                        if (cleanSrc.startsWith("http") && !cleanSrc.contains("animelatinohd.com")) {
+                                            detectedEmbedUrl = cleanSrc
+                                            cleanSrc.toHttpUrlOrNull()?.host?.let { lastEmbedHost = it }
+                                            if (server != "Filemoon" && continuation.isActive) {
+                                                mainHandler.removeCallbacks(this)
+                                                mainHandler.post {
+                                                    destroyWebViewSafely(webView)
+                                                    webView = null
+                                                }
+                                                continuation.resume("EMBED:$cleanSrc")
+                                            }
+                                        }
+                                    }
                                     val now = android.os.SystemClock.uptimeMillis()
                                     val down = android.view.MotionEvent.obtain(
                                         now,
@@ -292,7 +303,12 @@ abstract class AnimeLatinoHD :
                                     request: WebResourceRequest?,
                                 ): Boolean {
                                     val host = request?.url?.host.orEmpty().lowercase()
-                                    return !host.contains("byse") && !host.contains("ahetxy")
+                                    return !host.contains("animelatinohd") &&
+                                        !host.contains("byse") &&
+                                        !host.contains("ahetxy") &&
+                                        !host.contains("filemoon") &&
+                                        !host.contains("lulu") &&
+                                        !host.contains("voe")
                                 }
 
                                 override fun shouldInterceptRequest(
@@ -354,7 +370,7 @@ abstract class AnimeLatinoHD :
                             }
 
                             loadUrl(
-                                embedUrl,
+                                bridgeUrl,
                                 mapOf("Referer" to "$baseUrl/"),
                             )
                         }
@@ -379,7 +395,24 @@ abstract class AnimeLatinoHD :
             webView = null
         }
 
-        if (streamUrl.isNullOrBlank()) return emptyList()
+        if (streamUrl.isNullOrBlank()) {
+            val fallbackEmbed = detectedEmbedUrl ?: return emptyList()
+            return when (server) {
+                "Filemoon" -> filemoonExtractor.videosFromUrl(fallbackEmbed, headers = headers)
+                "Lulu" -> luluExtractor.videosFromUrl(fallbackEmbed, "")
+                "VOE" -> voeExtractor.videosFromUrl(fallbackEmbed)
+                else -> emptyList()
+            }
+        }
+
+        if (streamUrl.startsWith("EMBED:")) {
+            val embed = streamUrl.removePrefix("EMBED:")
+            return when (server) {
+                "Lulu" -> luluExtractor.videosFromUrl(embed, "")
+                "VOE" -> voeExtractor.videosFromUrl(embed)
+                else -> filemoonExtractor.videosFromUrl(embed, headers = headers)
+            }
+        }
 
         val playHeaders = headers.newBuilder()
             .add("Referer", "https://$lastEmbedHost/")
@@ -390,19 +423,9 @@ abstract class AnimeLatinoHD :
         return listOf(Video(streamUrl, "Auto", streamUrl, headers = playHeaders))
     }
 
-    private val bridgeHeaders
-        get() = headers.newBuilder().set("Referer", "$baseUrl/").build()
-
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
     private val luluExtractor by lazy { LuluExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
-
-    private fun hostServer(host: String) = when {
-        "filemoon" in host || "byse" in host || "ahetxy" in host -> "Filemoon"
-        "lulu" in host -> "Lulu"
-        "voe" in host -> "VOE"
-        else -> null
-    }
 
     // ============================= Preferences ============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
@@ -468,4 +491,4 @@ abstract class AnimeLatinoHD :
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
     }
-}
+    }
