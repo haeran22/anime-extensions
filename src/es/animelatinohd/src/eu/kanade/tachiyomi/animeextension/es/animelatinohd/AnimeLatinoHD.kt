@@ -29,6 +29,7 @@ import keiyoushi.utils.addListPreference
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.PlaylistUtils
 import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
@@ -501,6 +502,17 @@ abstract class AnimeLatinoHD :
             .add("Origin", "https://$lastEmbedHost")
             .add("Accept", "*/*")
             .build()
+
+        if (streamUrl.contains(".m3u8") || streamUrl.contains("/master.")) {
+            val hlsVideos = runCatching {
+                PlaylistUtils(client, playHeaders).extractFromHls(
+                    playlistUrl = streamUrl,
+                    referer = "https://$lastEmbedHost/",
+                    videoNameGen = { quality -> "$server - $quality" },
+                )
+            }.getOrDefault(emptyList())
+            if (hlsVideos.isNotEmpty()) return hlsVideos
+        }
 
         return listOf(Video(streamUrl, "Auto", streamUrl, headers = playHeaders))
     }
