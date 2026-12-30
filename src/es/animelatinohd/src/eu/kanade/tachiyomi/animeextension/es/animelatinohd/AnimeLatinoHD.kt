@@ -33,6 +33,8 @@ import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -183,7 +185,12 @@ abstract class AnimeLatinoHD :
 
         if (players.isEmpty()) error("No se encontraron los servidores")
 
-        return players.map { player ->
+        val preferredLang = preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)!!
+            .removeSurrounding("[", "]")
+        val filteredPlayers = players.filter { it.language.equals(preferredLang, ignoreCase = true) }
+            .ifEmpty { players }
+
+        return filteredPlayers.map { player ->
             val server = SERVER_NAMES[player.serverName.lowercase()] ?: player.serverName
             Hoster(hosterUrl = player.bridgeUrl, hosterName = "[${player.language}] $server")
         }
@@ -252,8 +259,10 @@ abstract class AnimeLatinoHD :
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val server = hoster.hosterName.substringAfter("] ")
-        return withContext(Dispatchers.IO) {
-            extractFromBridgeWebView(hoster.hosterUrl, server)
+        return webViewMutex.withLock {
+            withContext(Dispatchers.IO) {
+                extractFromBridgeWebView(hoster.hosterUrl, server)
+            }
         }
     }
 
@@ -319,13 +328,20 @@ abstract class AnimeLatinoHD :
                             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                             webChromeClient = android.webkit.WebChromeClient()
 
-                            fun handleDetectedEmbed(rawEmbed: String) {
+                            fun handleDetectedEmbed(rawEmbed: String, runnable: Runnable? = null) {
                                 val cleanSrc = rawEmbed.trim('"')
                                 if (!cleanSrc.startsWith("http") || cleanSrc.contains("animelatinohd.com")) return
                                 detectedEmbedUrl = cleanSrc
                                 cleanSrc.toHttpUrlOrNull()?.host?.let { lastEmbedHost = it }
 
-                                if (!hasLoadedEmbed) {
+                                if (server == "VOE" && continuation.isActive) {
+                                    runnable?.let { mainHandler.removeCallbacks(it) }
+                                    mainHandler.post {
+                                        destroyWebViewSafely(webView)
+                                        webView = null
+                                    }
+                                    continuation.resume("EMBED:$cleanSrc")
+                                } else if (!hasLoadedEmbed) {
                                     hasLoadedEmbed = true
                                     loadUrl(cleanSrc, mapOf("Referer" to bridgeUrl))
                                 }
@@ -339,6 +355,15 @@ abstract class AnimeLatinoHD :
                                         hasLoadedEmbed = true
                                         detectedEmbedUrl = activeUrl
                                         activeUrl.toHttpUrlOrNull()?.host?.let { lastEmbedHost = it }
+                                        if (server == "VOE" && continuation.isActive) {
+                                            mainHandler.removeCallbacks(this)
+                                            mainHandler.post {
+                                                destroyWebViewSafely(webView)
+                                                webView = null
+                                            }
+                                            continuation.resume("EMBED:$activeUrl")
+                                            return
+                                        }
                                     }
 
                                     evaluateJavascript(
@@ -360,8 +385,8 @@ abstract class AnimeLatinoHD :
                                         """.trimIndent(),
                                     ) { result ->
                                         val cleanSrc = result?.trim('"').orEmpty()
-                                        if (cleanSrc.isNotEmpty() && !hasLoadedEmbed) {
-                                            handleDetectedEmbed(cleanSrc)
+                                        if (cleanSrc.isNotEmpty() && (!hasLoadedEmbed || server == "VOE")) {
+                                            handleDetectedEmbed(cleanSrc, this)
                                         }
                                     }
 
@@ -533,6 +558,7 @@ abstract class AnimeLatinoHD :
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
     private val luluExtractor by lazy { LuluExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
+    private val webViewMutex = Mutex()
 
     // ============================= Preferences ============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
