@@ -266,6 +266,19 @@ abstract class AnimeLatinoHD :
         var webView: WebView? = null
         var lastEmbedHost = "ahetxy.org"
         var detectedEmbedUrl: String? = null
+        var currentPageUrl = bridgeUrl
+
+        val adHosts = listOf(
+            "luugy",
+            "popads",
+            "adsterra",
+            "monetag",
+            "doubleclick",
+            "exoclick",
+            "trafficjunky",
+            "yandex",
+            "google-analytics",
+        )
 
         fun destroyWebViewSafely(target: WebView?) {
             if (target == null) return
@@ -283,7 +296,7 @@ abstract class AnimeLatinoHD :
             }
         }
 
-        val streamUrl = withTimeoutOrNull(30_000L) {
+        val streamUrl = withTimeoutOrNull(25_000L) {
             suspendCancellableCoroutine<String?> { continuation ->
                 mainHandler.post {
                     try {
@@ -297,20 +310,53 @@ abstract class AnimeLatinoHD :
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
-                            settings.mediaPlaybackRequiresUserGesture = true
+                            settings.mediaPlaybackRequiresUserGesture = false
                             settings.javaScriptCanOpenWindowsAutomatically = false
-                            settings.loadsImagesAutomatically = false
-                            settings.blockNetworkImage = true
-                            settings.userAgentString = headers["User-Agent"]
+                            settings.loadsImagesAutomatically = true
+                            settings.blockNetworkImage = false
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                            settings.userAgentString = settings.userAgentString.replace("; wv", "")
                             webChromeClient = android.webkit.WebChromeClient()
+
+                            fun handleDetectedEmbed(rawEmbed: String, runnable: Runnable) {
+                                val cleanSrc = rawEmbed.trim('"')
+                                if (!cleanSrc.startsWith("http") || cleanSrc.contains("animelatinohd.com")) return
+                                detectedEmbedUrl = cleanSrc
+                                cleanSrc.toHttpUrlOrNull()?.host?.let { lastEmbedHost = it }
+
+                                if (server != "Filemoon" && continuation.isActive) {
+                                    mainHandler.removeCallbacks(runnable)
+                                    mainHandler.post {
+                                        destroyWebViewSafely(webView)
+                                        webView = null
+                                    }
+                                    continuation.resume("EMBED:$cleanSrc")
+                                } else if (server == "Filemoon" && currentPageUrl != cleanSrc) {
+                                    currentPageUrl = cleanSrc
+                                    loadUrl(cleanSrc, mapOf("Referer" to bridgeUrl))
+                                }
+                            }
 
                             val tapRunnable = object : Runnable {
                                 override fun run() {
                                     if (!continuation.isActive) return
+                                    val activeUrl = url.orEmpty()
+                                    if (activeUrl.startsWith("http") && !activeUrl.contains("animelatinohd.com")) {
+                                        handleDetectedEmbed(activeUrl, this)
+                                    }
+
                                     evaluateJavascript(
                                         """
                                         (function() {
-                                            document.querySelectorAll('video,audio').forEach(e=>{e.muted=true;e.volume=0;});
+                                            document.querySelectorAll('video,audio').forEach(e => {
+                                                e.muted = true;
+                                                e.volume = 0;
+                                                if (e.paused) e.play().catch(function(){});
+                                            });
+                                            var playBtn = document.querySelector('.jw-display-icon-container, .plyr__control--overlaid, .vjs-big-play-button, button[aria-label*="Play" i], [class*="play"]');
+                                            if (playBtn) playBtn.click();
                                             var iframe = document.querySelector('iframe[src]');
                                             if (iframe && iframe.src && !iframe.src.startsWith('about:')) {
                                                 return iframe.src;
@@ -320,21 +366,11 @@ abstract class AnimeLatinoHD :
                                         """.trimIndent(),
                                     ) { result ->
                                         val cleanSrc = result?.trim('"').orEmpty()
-                                        if (cleanSrc.startsWith("http") && !cleanSrc.contains("animelatinohd.com")) {
-                                            detectedEmbedUrl = cleanSrc
-                                            cleanSrc.toHttpUrlOrNull()?.host?.let { lastEmbedHost = it }
-                                            if (server != "Filemoon" && continuation.isActive) {
-                                                mainHandler.removeCallbacks(this)
-                                                mainHandler.post {
-                                                    destroyWebViewSafely(webView)
-                                                    webView = null
-                                                }
-                                                continuation.resume("EMBED:$cleanSrc")
-                                            } else if (server == "Filemoon" && url != cleanSrc) {
-                                                loadUrl(cleanSrc, mapOf("Referer" to "$baseUrl/"))
-                                            }
+                                        if (cleanSrc.isNotEmpty()) {
+                                            handleDetectedEmbed(cleanSrc, this)
                                         }
                                     }
+
                                     val now = android.os.SystemClock.uptimeMillis()
                                     val down = android.view.MotionEvent.obtain(
                                         now,
@@ -365,13 +401,10 @@ abstract class AnimeLatinoHD :
                                     view: WebView?,
                                     request: WebResourceRequest?,
                                 ): Boolean {
+                                    val scheme = request?.url?.scheme.orEmpty().lowercase()
                                     val host = request?.url?.host.orEmpty().lowercase()
-                                    return !host.contains("animelatinohd") &&
-                                        !host.contains("byse") &&
-                                        !host.contains("ahetxy") &&
-                                        !host.contains("filemoon") &&
-                                        !host.contains("lulu") &&
-                                        !host.contains("voe")
+                                    if (scheme != "http" && scheme != "https") return true
+                                    return adHosts.any { host.contains(it) }
                                 }
 
                                 override fun shouldInterceptRequest(
@@ -380,26 +413,8 @@ abstract class AnimeLatinoHD :
                                 ): WebResourceResponse? {
                                     val reqUrl = request?.url?.toString().orEmpty()
                                     val reqHost = request?.url?.host.orEmpty().lowercase()
-                                    val path = request?.url?.path.orEmpty().lowercase()
 
-                                    if (reqHost.contains("luugy") ||
-                                        reqHost.contains("popads") ||
-                                        reqHost.contains("adsterra") ||
-                                        reqHost.contains("monetag") ||
-                                        reqHost.contains("doubleclick") ||
-                                        reqHost.contains("exoclick") ||
-                                        reqHost.contains("trafficjunky") ||
-                                        path.endsWith(".mp4") ||
-                                        path.endsWith(".webm") ||
-                                        path.endsWith(".mp3") ||
-                                        path.endsWith(".ogg") ||
-                                        path.endsWith(".jpg") ||
-                                        path.endsWith(".jpeg") ||
-                                        path.endsWith(".png") ||
-                                        path.endsWith(".webp") ||
-                                        path.endsWith(".svg") ||
-                                        path.endsWith(".woff2")
-                                    ) {
+                                    if (adHosts.any { reqHost.contains(it) }) {
                                         return WebResourceResponse(
                                             "text/plain",
                                             "UTF-8",
@@ -423,12 +438,13 @@ abstract class AnimeLatinoHD :
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
+                                    if (!url.isNullOrBlank()) currentPageUrl = url
                                     view?.evaluateJavascript(
                                         "document.querySelectorAll('video,audio').forEach(e=>{e.muted=true;e.volume=0;});",
                                         null,
                                     )
                                     mainHandler.removeCallbacks(tapRunnable)
-                                    mainHandler.postDelayed(tapRunnable, 1_000L)
+                                    mainHandler.postDelayed(tapRunnable, 800L)
                                 }
                             }
 
@@ -485,7 +501,7 @@ abstract class AnimeLatinoHD :
 
         return listOf(Video(streamUrl, "Auto", streamUrl, headers = playHeaders))
     }
-
+    
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
     private val luluExtractor by lazy { LuluExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
