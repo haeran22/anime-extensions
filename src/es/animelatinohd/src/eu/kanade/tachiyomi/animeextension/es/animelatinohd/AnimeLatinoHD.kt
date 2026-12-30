@@ -1,5 +1,13 @@
 package eu.kanade.tachiyomi.animeextension.es.animelatinohd
 
+import android.annotation.SuppressLint
+import android.app.Application
+import android.os.Handler
+import android.os.Looper
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.filemoonextractor.FilemoonExtractor
 import aniyomi.lib.luluextractor.LuluExtractor
@@ -24,15 +32,20 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.coroutines.resume
 
 @Source
 abstract class AnimeLatinoHD :
@@ -177,14 +190,19 @@ abstract class AnimeLatinoHD :
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val embedUrl = client.get(hoster.hosterUrl, bridgeHeaders).useAsJsoup()
-            .selectFirst("iframe[src]")?.absUrl("src")
+        val bridgeResponse = client.get(hoster.hosterUrl, bridgeHeaders)
+        val finalBridgeUrl = bridgeResponse.request.url.toString()
+        val doc = bridgeResponse.useAsJsoup()
+        val embedUrl = doc.selectFirst("iframe[src]")?.absUrl("src")
+            ?.takeIf { it.isNotBlank() }
+            ?: finalBridgeUrl.takeIf { it != hoster.hosterUrl }
             ?: return emptyList()
         val host = embedUrl.toHttpUrlOrNull()?.host ?: return emptyList()
         val server = hostServer(host) ?: hoster.hosterName.substringAfter("] ")
         return withContext(Dispatchers.IO) {
             when (server) {
-                "Filemoon" -> filemoonExtractor.videosFromUrl(embedUrl, headers = headers)
+                "Filemoon" -> extractFromDelta(embedUrl)
+                    .ifEmpty { filemoonExtractor.videosFromUrl(embedUrl, headers = headers) }
                 "Lulu" -> luluExtractor.videosFromUrl(embedUrl, "")
                 "VOE" -> voeExtractor.videosFromUrl(embedUrl)
                 else -> emptyList()
@@ -192,22 +210,195 @@ abstract class AnimeLatinoHD :
         }
     }
 
-    override fun List<Video>.sortVideos(): List<Video> {
-        val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
-        return sortedWith(
-            compareByDescending<Video> { it.videoTitle.contains(quality) }
-                .thenByDescending { QUALITY_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
-        )
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun extractFromDelta(embedUrl: String): List<Video> {
+        val context = Injekt.get<Application>()
+        val mainHandler = Handler(Looper.getMainLooper())
+        var webView: WebView? = null
+        var lastEmbedHost = embedUrl.toHttpUrlOrNull()?.host ?: "ahetxy.org"
+
+        fun destroyWebViewSafely(target: WebView?) {
+            if (target == null) return
+            try {
+                target.stopLoading()
+                target.evaluateJavascript(
+                    "document.querySelectorAll('video,audio').forEach(e=>{e.pause();e.muted=true;e.src='';});",
+                    null,
+                )
+                target.loadUrl("about:blank")
+                target.onPause()
+                target.removeAllViews()
+                target.destroy()
+            } catch (_: Throwable) {
+            }
+        }
+
+        val streamUrl = withTimeoutOrNull(30_000L) {
+            suspendCancellableCoroutine<String?> { continuation ->
+                mainHandler.post {
+                    try {
+                        webView = WebView(context).apply {
+                            val targetWebView = this
+                            layout(0, 0, 1280, 720)
+                            android.webkit.CookieManager.getInstance().apply {
+                                setAcceptCookie(true)
+                                setAcceptThirdPartyCookies(targetWebView, true)
+                            }
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.databaseEnabled = true
+                            settings.mediaPlaybackRequiresUserGesture = true
+                            settings.javaScriptCanOpenWindowsAutomatically = false
+                            settings.loadsImagesAutomatically = false
+                            settings.blockNetworkImage = true
+                            settings.userAgentString = headers["User-Agent"]
+                            webChromeClient = android.webkit.WebChromeClient()
+
+                            val tapRunnable = object : Runnable {
+                                override fun run() {
+                                    if (!continuation.isActive) return
+                                    evaluateJavascript(
+                                        "document.querySelectorAll('video,audio').forEach(e=>{e.muted=true;e.volume=0;});",
+                                        null,
+                                    )
+                                    val now = android.os.SystemClock.uptimeMillis()
+                                    val down = android.view.MotionEvent.obtain(
+                                        now,
+                                        now,
+                                        android.view.MotionEvent.ACTION_DOWN,
+                                        640f,
+                                        360f,
+                                        0,
+                                    )
+                                    val up = android.view.MotionEvent.obtain(
+                                        now,
+                                        now + 50,
+                                        android.view.MotionEvent.ACTION_UP,
+                                        640f,
+                                        360f,
+                                        0,
+                                    )
+                                    dispatchTouchEvent(down)
+                                    dispatchTouchEvent(up)
+                                    down.recycle()
+                                    up.recycle()
+                                    mainHandler.postDelayed(this, 1_000L)
+                                }
+                            }
+
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): Boolean {
+                                    val host = request?.url?.host.orEmpty().lowercase()
+                                    return !host.contains("byse") && !host.contains("ahetxy")
+                                }
+
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): WebResourceResponse? {
+                                    val reqUrl = request?.url?.toString().orEmpty()
+                                    val reqHost = request?.url?.host.orEmpty().lowercase()
+                                    val path = request?.url?.path.orEmpty().lowercase()
+
+                                    if (reqHost.contains("luugy") ||
+                                        reqHost.contains("popads") ||
+                                        reqHost.contains("adsterra") ||
+                                        reqHost.contains("monetag") ||
+                                        reqHost.contains("doubleclick") ||
+                                        reqHost.contains("exoclick") ||
+                                        reqHost.contains("trafficjunky") ||
+                                        path.endsWith(".mp4") ||
+                                        path.endsWith(".webm") ||
+                                        path.endsWith(".mp3") ||
+                                        path.endsWith(".ogg") ||
+                                        path.endsWith(".jpg") ||
+                                        path.endsWith(".jpeg") ||
+                                        path.endsWith(".png") ||
+                                        path.endsWith(".webp") ||
+                                        path.endsWith(".svg") ||
+                                        path.endsWith(".woff2")
+                                    ) {
+                                        return WebResourceResponse(
+                                            "text/plain",
+                                            "UTF-8",
+                                            java.io.ByteArrayInputStream(ByteArray(0)),
+                                        )
+                                    }
+
+                                    if (reqUrl.contains("/api/videos/") && reqHost.isNotBlank()) {
+                                        lastEmbedHost = reqHost.removePrefix("hello.")
+                                    }
+                                    if ((reqUrl.contains(".m3u8") || reqUrl.contains("/master.")) && continuation.isActive) {
+                                        mainHandler.removeCallbacks(tapRunnable)
+                                        mainHandler.post {
+                                            destroyWebViewSafely(webView)
+                                            webView = null
+                                        }
+                                        continuation.resume(reqUrl)
+                                    }
+                                    return super.shouldInterceptRequest(view, request)
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    view?.evaluateJavascript(
+                                        "document.querySelectorAll('video,audio').forEach(e=>{e.muted=true;e.volume=0;});",
+                                        null,
+                                    )
+                                    mainHandler.removeCallbacks(tapRunnable)
+                                    mainHandler.postDelayed(tapRunnable, 1_000L)
+                                }
+                            }
+
+                            loadUrl(
+                                embedUrl,
+                                mapOf("Referer" to "$baseUrl/"),
+                            )
+                        }
+                    } catch (_: Throwable) {
+                        if (continuation.isActive) continuation.resume(null)
+                    }
+                }
+
+                continuation.invokeOnCancellation {
+                    mainHandler.post {
+                        mainHandler.removeCallbacksAndMessages(null)
+                        destroyWebViewSafely(webView)
+                        webView = null
+                    }
+                }
+            }
+        }
+
+        mainHandler.post {
+            mainHandler.removeCallbacksAndMessages(null)
+            destroyWebViewSafely(webView)
+            webView = null
+        }
+
+        if (streamUrl.isNullOrBlank()) return emptyList()
+
+        val playHeaders = headers.newBuilder()
+            .add("Referer", "https://$lastEmbedHost/")
+            .add("Origin", "https://$lastEmbedHost")
+            .add("Accept", "*/*")
+            .build()
+
+        return listOf(Video(streamUrl, "Auto", streamUrl, headers = playHeaders))
     }
 
-    private val bridgeHeaders get() = headers.newBuilder().set("Referer", "$baseUrl/").build()
+    private val bridgeHeaders
+        get() = headers.newBuilder().set("Referer", "$baseUrl/").build()
 
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
     private val luluExtractor by lazy { LuluExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
 
     private fun hostServer(host: String) = when {
-        "filemoon" in host || "byse" in host -> "Filemoon"
+        "filemoon" in host || "byse" in host || "ahetxy" in host -> "Filemoon"
         "lulu" in host -> "Lulu"
         "voe" in host -> "VOE"
         else -> null
