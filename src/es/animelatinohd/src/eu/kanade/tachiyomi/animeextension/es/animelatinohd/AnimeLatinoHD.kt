@@ -172,9 +172,13 @@ abstract class AnimeLatinoHD :
 
     // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val players = client.get(baseUrl + episode.url).useAsJsoup().extractNextJs<EpisodePageDto>()?.players
-            ?: error("No se encontraron los servidores")
-        return players
+        val page = client.get(baseUrl + episode.url).useAsJsoup().extractNextJs<EpisodePageDto> { element ->
+            element is JsonObject && (element["players"] as? JsonArray)?.firstOrNull()?.let {
+                it is JsonObject && "bridge_url" in it
+            } == true
+        } ?: error("No se encontraron los servidores")
+
+        return page.players
             .filter { !it.serverName.equals("gamma", ignoreCase = true) }
             .map { player ->
                 val server = SERVER_NAMES[player.serverName.lowercase()] ?: player.serverName
