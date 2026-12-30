@@ -475,13 +475,18 @@ abstract class AnimeLatinoHD :
         }
 
         if (streamUrl.isNullOrBlank()) {
-            val fallbackEmbed = detectedEmbedUrl ?: return emptyList()
-            return when (server) {
+            val fallbackEmbed = detectedEmbedUrl
+                ?: error("Sin embed | URL final: $currentPageUrl")
+            val extracted = when (server) {
                 "Filemoon" -> filemoonExtractor.videosFromUrl(fallbackEmbed, headers = headers)
                 "Lulu" -> luluExtractor.videosFromUrl(fallbackEmbed, "")
                 "VOE" -> voeExtractor.videosFromUrl(fallbackEmbed)
                 else -> emptyList()
             }
+            if (extracted.isEmpty()) {
+                error("Embed sin video ($server): $fallbackEmbed")
+            }
+            return extracted
         }
 
         if (streamUrl.startsWith("EMBED:")) {
