@@ -195,7 +195,7 @@ abstract class AnimeLatinoHD :
     private fun Document.extractPlayersFallback(): List<PlayerDto> {
         val jsonParser = Json { ignoreUnknownKeys = true }
         val scriptData = select("script").joinToString("\n") { it.data() }
-      val unescaped = scriptData
+        val unescaped = scriptData
             .replace("\\\\", "\\")
             .replace("\\\"", "\"")
 
@@ -225,8 +225,9 @@ abstract class AnimeLatinoHD :
                 continue
             }
             if (!inString) {
-                if (c == '[') depth++
-                else if (c == ']') {
+                if (c == '[') {
+                    depth++
+                } else if (c == ']') {
                     depth--
                     if (depth == 0) {
                         arrayEnd = i
@@ -234,7 +235,6 @@ abstract class AnimeLatinoHD :
                     }
                 }
             }
-        }
 
         if (arrayEnd == -1) return emptyList()
         val rawArray = unescaped.substring(arrayStart, arrayEnd + 1)
