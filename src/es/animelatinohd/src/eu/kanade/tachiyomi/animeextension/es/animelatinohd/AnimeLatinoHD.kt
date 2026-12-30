@@ -321,20 +321,13 @@ abstract class AnimeLatinoHD :
                             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                             webChromeClient = android.webkit.WebChromeClient()
 
-                            fun handleDetectedEmbed(rawEmbed: String, runnable: Runnable) {
+                            fun handleDetectedEmbed(rawEmbed: String) {
                                 val cleanSrc = rawEmbed.trim('"')
                                 if (!cleanSrc.startsWith("http") || cleanSrc.contains("animelatinohd.com")) return
                                 detectedEmbedUrl = cleanSrc
                                 cleanSrc.toHttpUrlOrNull()?.host?.let { lastEmbedHost = it }
 
-                                if (server != "Filemoon" && continuation.isActive) {
-                                    mainHandler.removeCallbacks(runnable)
-                                    mainHandler.post {
-                                        destroyWebViewSafely(webView)
-                                        webView = null
-                                    }
-                                    continuation.resume("EMBED:$cleanSrc")
-                                } else if (server == "Filemoon" && !hasLoadedEmbed) {
+                                if (!hasLoadedEmbed) {
                                     hasLoadedEmbed = true
                                     loadUrl(cleanSrc, mapOf("Referer" to bridgeUrl))
                                 }
@@ -348,15 +341,6 @@ abstract class AnimeLatinoHD :
                                         hasLoadedEmbed = true
                                         detectedEmbedUrl = activeUrl
                                         activeUrl.toHttpUrlOrNull()?.host?.let { lastEmbedHost = it }
-                                        if (server != "Filemoon" && continuation.isActive) {
-                                            mainHandler.removeCallbacks(this)
-                                            mainHandler.post {
-                                                destroyWebViewSafely(webView)
-                                                webView = null
-                                            }
-                                            continuation.resume("EMBED:$activeUrl")
-                                            return
-                                        }
                                     }
 
                                     evaluateJavascript(
@@ -379,7 +363,7 @@ abstract class AnimeLatinoHD :
                                     ) { result ->
                                         val cleanSrc = result?.trim('"').orEmpty()
                                         if (cleanSrc.isNotEmpty() && !hasLoadedEmbed) {
-                                            handleDetectedEmbed(cleanSrc, this)
+                                            handleDetectedEmbed(cleanSrc)
                                         }
                                     }
 
