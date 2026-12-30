@@ -217,129 +217,14 @@ abstract class AnimeLatinoHD :
         var webView: WebView? = null
         var lastEmbedHost = embedUrl.toHttpUrlOrNull()?.host ?: "ahetxy.org"
 
-        val streamUrl = withTimeoutOrNull(30_000L) {
-            suspendCancellableCoroutine<String?> { continuation ->
-                mainHandler.post {
-                    try {
-                        webView = WebView(context).apply {
-                            val targetWebView = this
-                            layout(0, 0, 1280, 720)
-                            android.webkit.CookieManager.getInstance().apply {
-                                setAcceptCookie(true)
-                                setAcceptThirdPartyCookies(targetWebView, true)
-                            }
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.databaseEnabled = true
-                            settings.mediaPlaybackRequiresUserGesture = false
-                            settings.javaScriptCanOpenWindowsAutomatically = false
-                            settings.loadsImagesAutomatically = false
-                            settings.blockNetworkImage = true
-                            settings.userAgentString = headers["User-Agent"]
-                            webChromeClient = android.webkit.WebChromeClient()
-
-                            val tapRunnable = object : Runnable {
-                                override fun run() {
-                                    if (!continuation.isActive) return
-                                    val now = android.os.SystemClock.uptimeMillis()
-                                    val down = android.view.MotionEvent.obtain(
-                                        now,
-                                        now,
-                                        android.view.MotionEvent.ACTION_DOWN,
-                                        640f,
-                                        360f,
-                                        0,
-                                    )
-                                    val up = android.view.MotionEvent.obtain(
-                                        now,
-                                        now + 50,
-                                        android.view.MotionEvent.ACTION_UP,
-                                        640f,
-                                        360f,
-                                        0,
-                                    )
-                                    dispatchTouchEvent(down)
-                                    dispatchTouchEvent(up)
-                                    down.recycle()
-                                    up.recycle()
-                                    mainHandler.postDelayed(this, 1_000L)
-                                }
-                            }
-
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                ): Boolean {
-                                    val host = request?.url?.host.orEmpty().lowercase()
-                                    return !host.contains("byse") && !host.contains("ahetxy")
-                                }
-
-                                override fun shouldInterceptRequest(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                ): WebResourceResponse? {
-                                    val reqUrl = request?.url?.toString().orEmpty()
-                                    val reqHost = request?.url?.host.orEmpty().lowercase()
-                                    val path = request?.url?.path.orEmpty().lowercase()
-
-                                    if (reqHost.contains("luugy") ||
-                                        reqHost.contains("popads") ||
-                                        reqHost.contains("adsterra") ||
-                                        reqHost.contains("monetag") ||
-                                        path.endsWith(".jpg") || path.endsWith(".jpeg") ||
-                                        path.endsWith(".png") || path.endsWith(".webp") ||
-                                        path.endsWith(".svg") || path.endsWith(".woff2")
-                                    ) {
-                                        return WebResourceResponse(
-                                            "text/plain",
-                                            "UTF-8",
-                                            java.io.ByteArrayInputStream(ByteArray(0)),
-                                        )
-                                    }
-
-                                    if (reqUrl.contains("/api/videos/") && reqHost.isNotBlank()) {
-                                        lastEmbedHost = reqHost.removePrefix("hello.")
-                                    }
-                                    if ((reqUrl.contains(".m3u8") || reqUrl.contains("/master.")) && continuation.isActive) {
-                                        mainHandler.removeCallbacks(tapRunnable)
-                                        continuation.resume(reqUrl)
-                                    }
-                                    return super.shouldInterceptRequest(view, request)
-                                }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    super.onPageFinished(view, url)
-                                    mainHandler.removeCallbacks(tapRunnable)
-                                    mainHandler.postDelayed(tapRunnable, 1_000L)
-                                }
-                            }
-
-                            loadUrl(
-                                embedUrl,
-                                mapOf("Referer" to "$baseUrl/"),
-                            )
-                        }
-                    } catch (_: Throwable) {
-                        if (continuation.isActive) continuation.resume(null)
-                    }
-                }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun extractFromDelta(embedUrl: String): List<Video> {
-        val context = Injekt.get<Application>()
-        val mainHandler = Handler(Looper.getMainLooper())
-        var webView: WebView? = null
-        var lastEmbedHost = embedUrl.toHttpUrlOrNull()?.host ?: "ahetxy.org"
-
         fun destroyWebViewSafely(target: WebView?) {
             if (target == null) return
             try {
                 target.stopLoading()
-                 evaluateJavascript(
-                    "document.querySelectorAll('video,audio').forEach(e=>{e.muted=true;e.volume=0;});",
+                target.evaluateJavascript(
+                    "document.querySelectorAll('video,audio').forEach(e=>{e.pause();e.muted=true;e.src='';});",
                     null,
-                    )
+                )
                 target.loadUrl("about:blank")
                 target.onPause()
                 target.removeAllViews()
@@ -425,11 +310,16 @@ abstract class AnimeLatinoHD :
                                         reqHost.contains("doubleclick") ||
                                         reqHost.contains("exoclick") ||
                                         reqHost.contains("trafficjunky") ||
-                                        path.endsWith(".mp4") || path.endsWith(".webm") ||
-                                        path.endsWith(".mp3") || path.endsWith(".ogg") ||
-                                        path.endsWith(".jpg") || path.endsWith(".jpeg") ||
-                                        path.endsWith(".png") || path.endsWith(".webp") ||
-                                        path.endsWith(".svg") || path.endsWith(".woff2")
+                                        path.endsWith(".mp4") ||
+                                        path.endsWith(".webm") ||
+                                        path.endsWith(".mp3") ||
+                                        path.endsWith(".ogg") ||
+                                        path.endsWith(".jpg") ||
+                                        path.endsWith(".jpeg") ||
+                                        path.endsWith(".png") ||
+                                        path.endsWith(".webp") ||
+                                        path.endsWith(".svg") ||
+                                        path.endsWith(".woff2")
                                     ) {
                                         return WebResourceResponse(
                                             "text/plain",
