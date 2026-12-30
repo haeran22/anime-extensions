@@ -183,12 +183,10 @@ abstract class AnimeLatinoHD :
 
         if (players.isEmpty()) error("No se encontraron los servidores")
 
-        return players
-            .filter { !it.serverName.equals("gamma", ignoreCase = true) }
-            .map { player ->
-                val server = SERVER_NAMES[player.serverName.lowercase()] ?: player.serverName
-                Hoster(hosterUrl = player.bridgeUrl, hosterName = "[${player.language}] $server")
-            }
+        return players.map { player ->
+            val server = SERVER_NAMES[player.serverName.lowercase()] ?: player.serverName
+            Hoster(hosterUrl = player.bridgeUrl, hosterName = "[${player.language}] $server")
+        }
     }
 
     private fun Document.extractPlayersFallback(): List<PlayerDto> {
@@ -400,7 +398,7 @@ abstract class AnimeLatinoHD :
                                     val scheme = request?.url?.scheme.orEmpty().lowercase()
                                     val host = request?.url?.host.orEmpty().lowercase()
                                     if (scheme != "http" && scheme != "https") return true
-                                    return adHosts.any { host.contains(it) }
+                                    return server != "VOE" && adHosts.any { host.contains(it) }
                                 }
 
                                 override fun shouldInterceptRequest(
@@ -409,8 +407,9 @@ abstract class AnimeLatinoHD :
                                 ): WebResourceResponse? {
                                     val reqUrl = request?.url?.toString().orEmpty()
                                     val reqHost = request?.url?.host.orEmpty().lowercase()
+                                    val path = request?.url?.path.orEmpty().lowercase()
 
-                                    if (adHosts.any { reqHost.contains(it) }) {
+                                    if (server != "VOE" && adHosts.any { reqHost.contains(it) }) {
                                         return WebResourceResponse(
                                             "text/plain",
                                             "UTF-8",
@@ -421,7 +420,10 @@ abstract class AnimeLatinoHD :
                                     if (reqUrl.contains("/api/videos/") && reqHost.isNotBlank()) {
                                         lastEmbedHost = reqHost.removePrefix("hello.")
                                     }
-                                    if ((reqUrl.contains(".m3u8") || reqUrl.contains("/master.")) && continuation.isActive) {
+                                    val isVideoStream = reqUrl.contains(".m3u8") ||
+                                        reqUrl.contains("/master.") ||
+                                        (path.endsWith(".mp4") && !adHosts.any { reqHost.contains(it) })
+                                    if (isVideoStream && continuation.isActive) {
                                         mainHandler.removeCallbacks(tapRunnable)
                                         mainHandler.post {
                                             destroyWebViewSafely(webView)
