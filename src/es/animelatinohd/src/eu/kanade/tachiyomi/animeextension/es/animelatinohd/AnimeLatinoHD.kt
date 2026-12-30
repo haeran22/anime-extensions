@@ -35,6 +35,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
@@ -46,6 +48,7 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.coroutines.resume
+import org.jsoup.nodes.Document
 
 @Source
 abstract class AnimeLatinoHD :
@@ -172,18 +175,72 @@ abstract class AnimeLatinoHD :
 
     // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val page = client.get(baseUrl + episode.url).useAsJsoup().extractNextJs<EpisodePageDto> { element ->
+        val doc = client.get(baseUrl + episode.url).useAsJsoup()
+        val players = doc.extractNextJs<EpisodePageDto> { element ->
             element is JsonObject && (element["players"] as? JsonArray)?.firstOrNull()?.let {
                 it is JsonObject && "bridge_url" in it
             } == true
-        } ?: error("No se encontraron los servidores")
+        }?.players ?: doc.extractPlayersFallback()
 
-        return page.players
+        if (players.isEmpty()) error("No se encontraron los servidores")
+
+        return players
             .filter { !it.serverName.equals("gamma", ignoreCase = true) }
             .map { player ->
                 val server = SERVER_NAMES[player.serverName.lowercase()] ?: player.serverName
                 Hoster(hosterUrl = player.bridgeUrl, hosterName = "[${player.language}] $server")
             }
+    }
+
+    private fun Document.extractPlayersFallback(): List<PlayerDto> {
+        val jsonParser = Json { ignoreUnknownKeys = true }
+        val scriptData = select("script").joinToString("\n") { it.data() }
+      val unescaped = scriptData
+            .replace("\\\\", "\\")
+            .replace("\\\"", "\"")
+
+        val playersKeyIndex = unescaped.indexOf("\"players\":[")
+        if (playersKeyIndex == -1) return emptyList()
+
+        val arrayStart = unescaped.indexOf('[', playersKeyIndex)
+        if (arrayStart == -1) return emptyList()
+
+        var depth = 0
+        var inString = false
+        var escape = false
+        var arrayEnd = -1
+
+        for (i in arrayStart until unescaped.length) {
+            val c = unescaped[i]
+            if (escape) {
+                escape = false
+                continue
+            }
+            if (c == '\\') {
+                escape = true
+                continue
+            }
+            if (c == '"') {
+                inString = !inString
+                continue
+            }
+            if (!inString) {
+                if (c == '[') depth++
+                else if (c == ']') {
+                    depth--
+                    if (depth == 0) {
+                        arrayEnd = i
+                        break
+                    }
+                }
+            }
+        }
+
+        if (arrayEnd == -1) return emptyList()
+        val rawArray = unescaped.substring(arrayStart, arrayEnd + 1)
+        return runCatching {
+            jsonParser.decodeFromString<List<PlayerDto>>(rawArray)
+        }.getOrDefault(emptyList())
     }
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
