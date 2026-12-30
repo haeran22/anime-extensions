@@ -25,7 +25,6 @@ import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
-import keiyoushi.utils.PlaylistUtils
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.firstInstanceOrNull
@@ -505,16 +504,30 @@ abstract class AnimeLatinoHD :
 
         if (streamUrl.contains(".m3u8") || streamUrl.contains("/master.")) {
             val hlsVideos = runCatching {
-                PlaylistUtils(client, playHeaders).extractFromHls(
-                    playlistUrl = streamUrl,
-                    referer = "https://$lastEmbedHost/",
-                    videoNameGen = { quality -> "$server - $quality" },
-                )
+                val masterBody = client.get(streamUrl, playHeaders).body.string()
+                if (!masterBody.contains("#EXT-X-STREAM-INF")) return@runCatching emptyList()
+                val masterHttpUrl = streamUrl.toHttpUrl()
+                val variants = mutableListOf<Video>()
+                val lines = masterBody.lines()
+                for (i in lines.indices) {
+                    val line = lines[i].trim()
+                    if (line.startsWith("#EXT-X-STREAM-INF")) {
+                        val height = Regex("""RESOLUTION=\d+x(\d+)""").find(line)?.groupValues?.get(1)
+                        val variantPath = lines.drop(i + 1).firstOrNull {
+                            val trimmed = it.trim()
+                            trimmed.isNotEmpty() && !trimmed.startsWith("#")
+                        }?.trim() ?: continue
+                        val variantUrl = masterHttpUrl.resolve(variantPath)?.toString() ?: variantPath
+                        val label = if (height != null) "$server - ${height}p" else "$server - Auto"
+                        variants.add(Video(variantUrl, label, variantUrl, headers = playHeaders))
+                    }
+                }
+                variants.distinctBy { it.quality }
             }.getOrDefault(emptyList())
             if (hlsVideos.isNotEmpty()) return hlsVideos
         }
 
-        return listOf(Video(streamUrl, "Auto", streamUrl, headers = playHeaders))
+        return listOf(Video(streamUrl, "$server - Auto", streamUrl, headers = playHeaders))
     }
 
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
