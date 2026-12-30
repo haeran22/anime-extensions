@@ -330,6 +330,8 @@ abstract class AnimeLatinoHD :
                                                     webView = null
                                                 }
                                                 continuation.resume("EMBED:$cleanSrc")
+                                            } else if (server == "Filemoon" && url != cleanSrc) {
+                                                loadUrl(cleanSrc, mapOf("Referer" to "$baseUrl/"))
                                             }
                                         }
                                     }
