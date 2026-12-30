@@ -35,20 +35,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.jsoup.nodes.Document
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.coroutines.resume
-import org.jsoup.nodes.Document
 
 @Source
 abstract class AnimeLatinoHD :
@@ -235,6 +234,7 @@ abstract class AnimeLatinoHD :
                     }
                 }
             }
+        }
 
         if (arrayEnd == -1) return emptyList()
         val rawArray = unescaped.substring(arrayStart, arrayEnd + 1)
