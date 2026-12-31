@@ -306,10 +306,18 @@ abstract class AnimeLatinoHD :
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        resolvedVideosCache.remove(hoster.hosterUrl)?.let { return it }
-        val server = hoster.hosterName.substringAfter("] ")
-        return withContext(Dispatchers.IO) {
+        val rawVideos = resolvedVideosCache.remove(hoster.hosterUrl) ?: withContext(Dispatchers.IO) {
+            val server = hoster.hosterName.substringAfter("] ")
             extractFromBridgeWebView(hoster.hosterUrl, server)
+        }
+        val preferredQuality = preferences.all.entries
+            .firstOrNull { (k, _) -> k.contains("quality", ignoreCase = true) }
+            ?.value?.toString().orEmpty()
+
+        return if (preferredQuality.isNotBlank()) {
+            rawVideos.sortedByDescending { it.toString().contains(preferredQuality, ignoreCase = true) }
+        } else {
+            rawVideos
         }
     }
 
