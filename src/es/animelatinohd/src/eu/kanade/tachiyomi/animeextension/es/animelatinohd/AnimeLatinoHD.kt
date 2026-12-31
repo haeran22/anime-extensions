@@ -35,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -181,12 +182,30 @@ abstract class AnimeLatinoHD :
         val hosters = fetchHosterList(episode)
         val preferredServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
 
-        val resultsByHoster = coroutineScope {
-            hosters.map { hoster ->
+        val firstPass = coroutineScope {
+            hosters.mapIndexed { index, hoster ->
                 async(Dispatchers.IO) {
+                    if (index > 0) delay(index * 400L)
                     hoster to runCatching { fetchVideoList(hoster) }.getOrDefault(emptyList())
                 }
             }.awaitAll()
+        }
+
+        val resultsByHoster = if (firstPass.any { (_, videos) -> videos.isEmpty() }) {
+            coroutineScope {
+                firstPass.mapIndexed { index, (hoster, videos) ->
+                    async(Dispatchers.IO) {
+                        if (videos.isNotEmpty()) {
+                            hoster to videos
+                        } else {
+                            delay(600L + index * 400L)
+                            hoster to runCatching { fetchVideoList(hoster) }.getOrDefault(emptyList())
+                        }
+                    }
+                }.awaitAll()
+            }
+        } else {
+            firstPass
         }
 
         val sortedVideos = resultsByHoster
