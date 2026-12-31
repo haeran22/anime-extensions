@@ -178,47 +178,6 @@ abstract class AnimeLatinoHD :
     }
 
     // ============================ Video Links =============================
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val hosters = fetchHosterList(episode)
-        val preferredServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
-
-        val firstPass = coroutineScope {
-            hosters.mapIndexed { index, hoster ->
-                async(Dispatchers.IO) {
-                    if (index > 0) delay(index * 400L)
-                    hoster to runCatching { fetchVideoList(hoster) }.getOrDefault(emptyList())
-                }
-            }.awaitAll()
-        }
-
-        val resultsByHoster = if (firstPass.any { (_, videos) -> videos.isEmpty() }) {
-            coroutineScope {
-                firstPass.mapIndexed { index, (hoster, videos) ->
-                    async(Dispatchers.IO) {
-                        if (videos.isNotEmpty()) {
-                            hoster to videos
-                        } else {
-                            delay(600L + index * 400L)
-                            hoster to runCatching { fetchVideoList(hoster) }.getOrDefault(emptyList())
-                        }
-                    }
-                }.awaitAll()
-            }
-        } else {
-            firstPass
-        }
-
-        val sortedVideos = resultsByHoster
-            .sortedByDescending { (hoster, _) ->
-                hoster.hosterName.substringAfter("] ").equals(preferredServer, ignoreCase = true)
-            }
-            .flatMap { (_, videos) -> videos }
-
-        if (sortedVideos.isEmpty()) error("No se encontraron videos disponibles")
-        return sortedVideos
-    }
-
-    // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val doc = client.get(baseUrl + episode.url).useAsJsoup()
         val players = doc.extractNextJs<EpisodePageDto> { element ->
