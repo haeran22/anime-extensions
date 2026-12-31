@@ -218,6 +218,7 @@ abstract class AnimeLatinoHD :
         return sortedVideos
     }
 
+    // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val doc = client.get(baseUrl + episode.url).useAsJsoup()
         val players = doc.extractNextJs<EpisodePageDto> { element ->
@@ -234,12 +235,54 @@ abstract class AnimeLatinoHD :
         val filteredPlayers = players.filter { it.language.equals(preferredLang, ignoreCase = true) }
             .ifEmpty { players }
 
-        return filteredPlayers
-            .map { player ->
-                val server = SERVER_NAMES[player.serverName.lowercase()] ?: player.serverName
-                Hoster(hosterUrl = player.bridgeUrl, hosterName = "[${player.language}] $server")
+        val hosters = filteredPlayers.map { player ->
+            val server = SERVER_NAMES[player.serverName.lowercase()] ?: player.serverName
+            Hoster(hosterUrl = player.bridgeUrl, hosterName = "[${player.language}] $server")
+        }
+
+        val firstPass = coroutineScope {
+            hosters.mapIndexed { index, hoster ->
+                async(Dispatchers.IO) {
+                    if (index > 0) delay(index * 400L)
+                    val server = hoster.hosterName.substringAfter("] ")
+                    hoster to runCatching { extractFromBridgeWebView(hoster.hosterUrl, server) }
+                        .getOrDefault(emptyList())
+                }
+            }.awaitAll()
+        }
+
+        val resultsByHoster = if (firstPass.any { (_, videos) -> videos.isEmpty() }) {
+            coroutineScope {
+                firstPass.mapIndexed { index, (hoster, videos) ->
+                    async(Dispatchers.IO) {
+                        if (videos.isNotEmpty()) {
+                            hoster to videos
+                        } else {
+                            delay(600L + index * 400L)
+                            val server = hoster.hosterName.substringAfter("] ")
+                            hoster to runCatching { extractFromBridgeWebView(hoster.hosterUrl, server) }
+                                .getOrDefault(emptyList())
+                        }
+                    }
+                }.awaitAll()
             }
-            .sortedByDescending { it.hosterName.endsWith(" $preferredServer") }
+        } else {
+            firstPass
+        }
+
+        val validHosters = resultsByHoster
+            .filter { (_, videos) -> videos.isNotEmpty() }
+            .sortedByDescending { (hoster, _) ->
+                hoster.hosterName.substringAfter("] ").equals(preferredServer, ignoreCase = true)
+            }
+
+        if (validHosters.isEmpty()) error("No se encontraron videos disponibles")
+
+        validHosters.forEach { (hoster, videos) ->
+            resolvedVideosCache[hoster.hosterUrl] = videos
+        }
+
+        return validHosters.map { (hoster, _) -> hoster }
     }
 
     private fun Document.extractPlayersFallback(): List<PlayerDto> {
@@ -304,6 +347,7 @@ abstract class AnimeLatinoHD :
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        resolvedVideosCache.remove(hoster.hosterUrl)?.let { return it }
         val server = hoster.hosterName.substringAfter("] ")
         return withContext(Dispatchers.IO) {
             extractFromBridgeWebView(hoster.hosterUrl, server)
@@ -619,6 +663,7 @@ abstract class AnimeLatinoHD :
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
     private val luluExtractor by lazy { LuluExtractor(client, headers) }
     private val voeExtractor by lazy { VoeExtractor(client, headers) }
+    private val resolvedVideosCache = java.util.concurrent.ConcurrentHashMap<String, List<Video>>()
     private val webViewMutex = Mutex()
 
     // ============================= Preferences ============================
