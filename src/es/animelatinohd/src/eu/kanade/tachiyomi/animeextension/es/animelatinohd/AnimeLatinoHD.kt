@@ -317,7 +317,15 @@ abstract class AnimeLatinoHD :
             .orEmpty()
 
         return if (preferredQuality.isNotBlank()) {
-            rawVideos.sortedByDescending { it.toString().contains(preferredQuality, ignoreCase = true) }
+            rawVideos.sortedByDescending { video ->
+                val labels = video.javaClass.declaredFields.mapNotNull { field ->
+                    runCatching {
+                        field.isAccessible = true
+                        field.get(video)?.toString()
+                    }.getOrNull()
+                }
+                labels.any { it.contains(preferredQuality, ignoreCase = true) }
+            }
         } else {
             rawVideos
         }
