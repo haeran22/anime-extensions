@@ -32,6 +32,9 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -174,6 +177,28 @@ abstract class AnimeLatinoHD :
     }
 
     // ============================ Video Links =============================
+    override suspend fun getVideoList(episode: SEpisode): List<Video> {
+        val hosters = fetchHosterList(episode)
+        val preferredServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
+
+        val resultsByHoster = coroutineScope {
+            hosters.map { hoster ->
+                async(Dispatchers.IO) {
+                    hoster to runCatching { fetchVideoList(hoster) }.getOrDefault(emptyList())
+                }
+            }.awaitAll()
+        }
+
+        val sortedVideos = resultsByHoster
+            .sortedByDescending { (hoster, _) ->
+                hoster.hosterName.substringAfter("] ").equals(preferredServer, ignoreCase = true)
+            }
+            .flatMap { (_, videos) -> videos }
+
+        if (sortedVideos.isEmpty()) error("No se encontraron videos disponibles")
+        return sortedVideos
+    }
+
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val doc = client.get(baseUrl + episode.url).useAsJsoup()
         val players = doc.extractNextJs<EpisodePageDto> { element ->
@@ -331,6 +356,7 @@ abstract class AnimeLatinoHD :
                             fun handleDetectedEmbed(rawEmbed: String, runnable: Runnable? = null) {
                                 val cleanSrc = rawEmbed.trim('"')
                                 if (!cleanSrc.startsWith("http") || cleanSrc.contains("animelatinohd.com")) return
+                                if (cleanSrc.contains("/access/")) return
                                 detectedEmbedUrl = cleanSrc
                                 cleanSrc.toHttpUrlOrNull()?.host?.let { lastEmbedHost = it }
 
@@ -351,7 +377,10 @@ abstract class AnimeLatinoHD :
                                 override fun run() {
                                     if (!continuation.isActive) return
                                     val activeUrl = url.orEmpty()
-                                    if (activeUrl.startsWith("http") && !activeUrl.contains("animelatinohd.com")) {
+                                    if (activeUrl.startsWith("http") &&
+                                        !activeUrl.contains("animelatinohd.com") &&
+                                        !activeUrl.contains("/access/")
+                                    ) {
                                         hasLoadedEmbed = true
                                         detectedEmbedUrl = activeUrl
                                         activeUrl.toHttpUrlOrNull()?.host?.let { lastEmbedHost = it }
@@ -498,27 +527,26 @@ abstract class AnimeLatinoHD :
         }
 
         if (streamUrl.isNullOrBlank()) {
-            val fallbackEmbed = detectedEmbedUrl
-                ?: error("Sin embed | URL final: $currentPageUrl")
-            val extracted = when (server) {
+            val fallbackEmbed = detectedEmbedUrl ?: return emptyList()
+            return when (server) {
                 "Filemoon" -> filemoonExtractor.videosFromUrl(fallbackEmbed, headers = headers)
-                "Lulu" -> luluExtractor.videosFromUrl(fallbackEmbed, "")
-                "VOE" -> voeExtractor.videosFromUrl(fallbackEmbed)
+                "Lulu" -> luluExtractor.videosFromUrl(fallbackEmbed, bridgeUrl)
+                "VOE" -> extractVoeWithAudio(fallbackEmbed, bridgeUrl)
                 else -> emptyList()
             }
-            if (extracted.isEmpty()) {
-                error("Embed sin video ($server): $fallbackEmbed")
-            }
-            return extracted
         }
 
         if (streamUrl.startsWith("EMBED:")) {
             val embed = streamUrl.removePrefix("EMBED:")
             return when (server) {
                 "Lulu" -> luluExtractor.videosFromUrl(embed, bridgeUrl)
-                "VOE" -> voeExtractor.videosFromUrl(embed)
+                "VOE" -> extractVoeWithAudio(embed, bridgeUrl)
                 else -> filemoonExtractor.videosFromUrl(embed, headers = headers)
             }
+        }
+
+        if (server == "VOE" && streamUrl.contains(".m3u8")) {
+            return emptyList()
         }
 
         val playHeaders = headers.newBuilder()
@@ -553,6 +581,20 @@ abstract class AnimeLatinoHD :
         }
 
         return listOf(Video(streamUrl, "$server - Auto", streamUrl, headers = playHeaders))
+    }
+
+    private suspend fun extractVoeWithAudio(embed: String, bridgeUrl: String): List<Video> {
+        val webCookies = android.webkit.CookieManager.getInstance().getCookie(embed).orEmpty()
+        val voeHeaders = headers.newBuilder()
+            .apply { if (webCookies.isNotBlank()) add("Cookie", webCookies) }
+            .add("Referer", bridgeUrl)
+            .build()
+        val localVoe = VoeExtractor(client, voeHeaders)
+        val videos = localVoe.videosFromUrl(embed).ifEmpty {
+            kotlinx.coroutines.delay(1_500L)
+            localVoe.videosFromUrl(embed)
+        }
+        return videos.filter { !it.videoUrl.contains(".m3u8") }
     }
 
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
