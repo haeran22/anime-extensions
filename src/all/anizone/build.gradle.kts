@@ -6,16 +6,15 @@ plugins {
 
 yuzono {
     name = "AniZone"
-    versionCode = 17
+    versionCode = 18
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "all"
-        baseUrl = "https://anizone.to"
+        baseUrl = "https://anizone.st"
     }
 }
 
 dependencies {
     implementation(project(":lib:playlistutils"))
-}
