@@ -187,13 +187,16 @@ abstract class AnimeLatinoHD :
 
         val preferredLang = preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)!!
             .removeSurrounding("[", "]")
+        val preferredServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
         val filteredPlayers = players.filter { it.language.equals(preferredLang, ignoreCase = true) }
             .ifEmpty { players }
 
-        return filteredPlayers.map { player ->
-            val server = SERVER_NAMES[player.serverName.lowercase()] ?: player.serverName
-            Hoster(hosterUrl = player.bridgeUrl, hosterName = "[${player.language}] $server")
-        }
+        return filteredPlayers
+            .map { player ->
+                val server = SERVER_NAMES[player.serverName.lowercase()] ?: player.serverName
+                Hoster(hosterUrl = player.bridgeUrl, hosterName = "[${player.language}] $server")
+            }
+            .sortedByDescending { it.hosterName.endsWith(" $preferredServer") }
     }
 
     private fun Document.extractPlayersFallback(): List<PlayerDto> {
@@ -259,10 +262,8 @@ abstract class AnimeLatinoHD :
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val server = hoster.hosterName.substringAfter("] ")
-        return webViewMutex.withLock {
-            withContext(Dispatchers.IO) {
-                extractFromBridgeWebView(hoster.hosterUrl, server)
-            }
+        return withContext(Dispatchers.IO) {
+            extractFromBridgeWebView(hoster.hosterUrl, server)
         }
     }
 
@@ -334,7 +335,7 @@ abstract class AnimeLatinoHD :
                                 detectedEmbedUrl = cleanSrc
                                 cleanSrc.toHttpUrlOrNull()?.host?.let { lastEmbedHost = it }
 
-                                if (server == "VOE" && continuation.isActive) {
+                                if ((server == "VOE" || server == "Lulu") && continuation.isActive) {
                                     runnable?.let { mainHandler.removeCallbacks(it) }
                                     mainHandler.post {
                                         destroyWebViewSafely(webView)
@@ -355,7 +356,7 @@ abstract class AnimeLatinoHD :
                                         hasLoadedEmbed = true
                                         detectedEmbedUrl = activeUrl
                                         activeUrl.toHttpUrlOrNull()?.host?.let { lastEmbedHost = it }
-                                        if (server == "VOE" && continuation.isActive) {
+                                        if ((server == "VOE" || server == "Lulu") && continuation.isActive) {
                                             mainHandler.removeCallbacks(this)
                                             mainHandler.post {
                                                 destroyWebViewSafely(webView)
@@ -385,7 +386,7 @@ abstract class AnimeLatinoHD :
                                         """.trimIndent(),
                                     ) { result ->
                                         val cleanSrc = result?.trim('"').orEmpty()
-                                        if (cleanSrc.isNotEmpty() && (!hasLoadedEmbed || server == "VOE")) {
+                                        if (cleanSrc.isNotEmpty() && (!hasLoadedEmbed || server == "VOE" || server == "Lulu")) {
                                             handleDetectedEmbed(cleanSrc, this)
                                         }
                                     }
@@ -411,7 +412,7 @@ abstract class AnimeLatinoHD :
                                     dispatchTouchEvent(up)
                                     down.recycle()
                                     up.recycle()
-                                    mainHandler.postDelayed(this, 1_500L)
+                                    mainHandler.postDelayed(this, 600L)
                                 }
                             }
 
@@ -515,7 +516,7 @@ abstract class AnimeLatinoHD :
         if (streamUrl.startsWith("EMBED:")) {
             val embed = streamUrl.removePrefix("EMBED:")
             return when (server) {
-                "Lulu" -> luluExtractor.videosFromUrl(embed, "")
+                "Lulu" -> luluExtractor.videosFromUrl(embed, bridgeUrl)
                 "VOE" -> voeExtractor.videosFromUrl(embed)
                 else -> filemoonExtractor.videosFromUrl(embed, headers = headers)
             }
