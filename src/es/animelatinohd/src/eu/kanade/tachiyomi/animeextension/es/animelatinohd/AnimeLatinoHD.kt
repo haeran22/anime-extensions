@@ -384,7 +384,7 @@ abstract class AnimeLatinoHD :
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
-                            settings.mediaPlaybackRequiresUserGesture = false
+                            settings.mediaPlaybackRequiresUserGesture = true
                             settings.javaScriptCanOpenWindowsAutomatically = false
                             settings.loadsImagesAutomatically = true
                             settings.blockNetworkImage = false
@@ -526,6 +526,31 @@ abstract class AnimeLatinoHD :
                                         continuation.resume(reqUrl)
                                     }
                                     return super.shouldInterceptRequest(view, request)
+                                }
+
+                                override fun onPageStarted(
+                                    view: WebView?,
+                                    url: String?,
+                                    favicon: android.graphics.Bitmap?,
+                                ) {
+                                    super.onPageStarted(view, url, favicon)
+                                    view?.evaluateJavascript(
+                                        """
+                                        (function() {
+                                            const origPlay = HTMLMediaElement.prototype.play;
+                                            HTMLMediaElement.prototype.play = function() {
+                                                this.muted = true;
+                                                this.volume = 0;
+                                                return origPlay.apply(this, arguments);
+                                            };
+                                            Object.defineProperty(HTMLMediaElement.prototype, 'muted', {
+                                                get: function() { return true; },
+                                                set: function() {}
+                                            });
+                                        })();
+                                        """.trimIndent(),
+                                        null,
+                                    )
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
